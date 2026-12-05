@@ -2,8 +2,9 @@
 import { useEffect, useState, useRef, useMemo } from 'react';
 import { View, Text, TextInput, FlatList, StyleSheet, Alert, Modal, Platform, ScrollView, TouchableOpacity, Switch, AppState, Image, Share, KeyboardAvoidingView } from 'react-native';
 import { collection, onSnapshot, addDoc, doc, setDoc, query, where, serverTimestamp, deleteDoc, getDocs, updateDoc, getDoc, orderBy, limit, Timestamp, increment } from 'firebase/firestore';
-import { db, auth } from './firebaseConfig';
-import { createUserWithEmailAndPassword, signInWithEmailAndPassword, onAuthStateChanged, signOut, sendPasswordResetEmail } from 'firebase/auth';
+import { httpsCallable } from 'firebase/functions';
+import { db, auth, functions } from './firebaseConfig';
+import { createUserWithEmailAndPassword, signInWithEmailAndPassword, onAuthStateChanged, signOut, sendPasswordResetEmail, deleteUser } from 'firebase/auth';
 import * as ImagePicker from 'expo-image-picker';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import NetInfo from '@react-native-community/netinfo';
@@ -14,33 +15,36 @@ import { getStorage, ref, uploadString, getDownloadURL } from 'firebase/storage'
 import { WebView } from 'react-native-webview';
 import { LinearGradient } from 'expo-linear-gradient';
 const storage = getStorage();
+async function callCloudFunction(name, data) {
+  const result = await httpsCallable(functions, name)(data);
+  return result.data;
+}
 Notifications.setNotificationHandler({ handleNotification: async () => ({ shouldShowAlert: true, shouldPlaySound: true, shouldSetBadge: true }) });
 let Location = null;
 if (Platform.OS !== 'web') { try { Location = require('expo-location'); } catch (e) { } }
 const PAYSTACK_SHOP_URL = "https://paystack.shop/pay/fkb0o0unff";
 const PHOTO_MAX_AGE_MS = 60000; const PHOTO_MAX_DISTANCE_M = 40; const MAX_PHOTO_SIZE_KB = 5000;
-const HOLD_MINS = 10; const ASSIGN_MINS = 15; const DEMO_MODE = true;
-async function demoServer_onReport({ libraryId, newSeats, status, userId }) {
-  await updateDoc(doc(db, "libraries", libraryId), { availableSeats: newSeats, confirmedStatus: status, lastVerified: serverTimestamp(), updatedAt: serverTimestamp() }).catch(() => {});
-  const pubRef = doc(db, "usersPublic", userId); const snap = await getDoc(pubRef).catch(() => null);
-  const cur = snap?.exists() ? snap.data() : { karma: 100, reportsCount: 0, leavesCount: 0, displayName: 'Student' };
-  const newReports = (cur.reportsCount || 0) + 1; const newKarma = 100 + newReports * 10 + (cur.leavesCount || 0) * 5;
-  await setDoc(pubRef, { ...cur, reportsCount: newReports, karma: newKarma }, { merge: true }).catch(() => {});
-}
-async function demoServer_onLeave({ libraryId, libraryName, block, row, userId }) {
-  try { const libSnap = await getDoc(doc(db, "libraries", libraryId)); const curSeats = libSnap.exists() ? (libSnap.data().availableSeats || 0) : 0; await updateDoc(doc(db, "libraries", libraryId), { availableSeats: curSeats + 1, lastVerified: serverTimestamp(), updatedAt: serverTimestamp() }); } catch { await updateDoc(doc(db, "libraries", libraryId), { availableSeats: increment(1), lastVerified: serverTimestamp() }).catch(() => {}); }
-  const pubRef = doc(db, "usersPublic", userId); const snap = await getDoc(pubRef).catch(() => null);
-  const cur = snap?.exists() ? snap.data() : { karma: 100, reportsCount: 0, leavesCount: 0 };
-  const newLeaves = (cur.leavesCount || 0) + 1; const newKarma = 100 + (cur.reportsCount || 0) * 10 + newLeaves * 5;
-  await setDoc(pubRef, { ...cur, leavesCount: newLeaves, karma: newKarma }, { merge: true }).catch(() => {});
-  const qSnap = await getDocs(query(collection(db, "queue"), where("libraryId", "==", libraryId), where("status", "==", "WAITING"), orderBy("createdAt", "asc"), limit(1)));
-  if (!qSnap.empty) { const next = qSnap.docs[0].data(); if (next.userId !== userId) { await addDoc(collection(db, "leavingAssignments"), { libraryId, libraryName, assignedTo: next.userId, assignedFrom: userId, block, row, status: "PENDING", type: "QUEUE", createdAt: serverTimestamp(), expiresAt: Timestamp.fromDate(new Date(Date.now() + ASSIGN_MINS * 60 * 1000)) }); } }
-}
-async function demoServer_recalcQueue(libraryId) { const snap = await getDocs(query(collection(db, "queue"), where("libraryId", "==", libraryId), where("status", "==", "WAITING"), orderBy("createdAt", "asc"))); let i = 0; for (const d of snap.docs) { i++; await updateDoc(doc(db, "queue", d.id), { position: i, estMins: Math.max(2, (i - 1) * 10) }).catch(() => {}); } }
-async function demoServer_onEnter({ libraryId, newSeats }) { await updateDoc(doc(db, "libraries", libraryId), { availableSeats: newSeats, lastVerified: serverTimestamp(), updatedAt: serverTimestamp() }).catch(() => {}); }
+const HOLD_MINS = 10;
 let lastPosCache = null;
 async function velocityCheck(newPos) { if (!lastPosCache) { lastPosCache = { lat: newPos.coords.latitude, lng: newPos.coords.longitude, time: Date.now() }; return false; } const dist = getDistanceMeters(lastPosCache.lat, lastPosCache.lng, newPos.coords.latitude, newPos.coords.longitude); const timeSec = (Date.now() - lastPosCache.time) / 1000; const speedMs = dist / Math.max(1, timeSec); lastPosCache = { lat: newPos.coords.latitude, lng: newPos.coords.longitude, time: Date.now() }; return speedMs > 20 && dist > 500; }
 const LIBRARY_COORDINATES = { "prempeh": { latitude: 6.67493, longitude: -1.57123 }, "engineering": { latitude: 6.67455, longitude: -1.56985 }, "science": { latitude: 6.67715, longitude: -1.57015 }, "architecture": { latitude: 6.67685, longitude: -1.57255 }, "art": { latitude: 6.67620, longitude: -1.57310 }, "law": { latitude: 6.67405, longitude: -1.57305 }, "business": { latitude: 6.67380, longitude: -1.57220 }, "pharmacy": { latitude: 6.67490, longitude: -1.56850 }, "agriculture": { latitude: 6.67580, longitude: -1.56890 }, "health": { latitude: 6.67510, longitude: -1.56780 }, "humanities": { latitude: 6.67320, longitude: -1.57280 }, "idl": { latitude: 6.67290, longitude: -1.57150 }, "forestry": { latitude: 6.67590, longitude: -1.56810 }, "grinds": { latitude: 6.67420, longitude: -1.57180 } };
+const DEMO_LIBRARY_DATA = [
+  { id: "prempeh", name: "Prempeh II Library", totalSeats: 450, availableSeats: 82, block: "Main Hall", ageMinutes: 2 },
+  { id: "engineering", name: "Engineering Library", totalSeats: 320, availableSeats: 24, block: "Block A", ageMinutes: 4 },
+  { id: "science", name: "Science Library", totalSeats: 280, availableSeats: 0, block: "Main Hall", ageMinutes: 6 },
+  { id: "architecture", name: "Architecture Library", totalSeats: 240, availableSeats: 36, block: "Studio Wing", ageMinutes: 3 },
+  { id: "art", name: "Art Library", totalSeats: 180, availableSeats: 68, block: "Main Hall", ageMinutes: 5 },
+  { id: "law", name: "Law Library", totalSeats: 160, availableSeats: 14, block: "Reading Room", ageMinutes: 8 },
+  { id: "business", name: "Business Library", totalSeats: 260, availableSeats: 95, block: "Main Hall", ageMinutes: 3 },
+  { id: "pharmacy", name: "Pharmacy Library", totalSeats: 180, availableSeats: 51, block: "Study Wing", ageMinutes: 7 },
+].map(({ ageMinutes, ...library }) => ({
+  ...library,
+  latitude: LIBRARY_COORDINATES[library.id].latitude,
+  longitude: LIBRARY_COORDINATES[library.id].longitude,
+  isRealData: false,
+  demoData: true,
+  lastVerified: Timestamp.fromDate(new Date(Date.now() - ageMinutes * 60 * 1000)),
+}));
 function getLibCoords(lib) { if (lib?.latitude && lib?.longitude) return { latitude: lib.latitude, longitude: lib.longitude }; return LIBRARY_COORDINATES[lib?.id] || { latitude: 6.67493, longitude: -1.57123 }; }
 const KNUST_WALK_GRAPH = { "prempeh": { neighbors: { "grinds": 85, "engineering": 220, "science": 310, "business": 180, "humanities": 350 } }, "engineering": { neighbors: { "prempeh": 220, "pharmacy": 90, "agriculture": 150, "forestry": 180, "health": 280 } }, "science": { neighbors: { "prempeh": 310, "architecture": 120, "pharmacy": 280 } }, "architecture": { neighbors: { "science": 120, "art": 80, "prempeh": 250 } }, "art": { neighbors: { "architecture": 80, "law": 180, "business": 150 } }, "law": { neighbors: { "art": 180, "business": 110, "humanities": 180 } }, "business": { neighbors: { "law": 110, "art": 150, "prempeh": 180, "humanities": 150, "idl": 140 } }, "pharmacy": { neighbors: { "engineering": 90, "health": 120, "agriculture": 80 } }, "agriculture": { neighbors: { "pharmacy": 80, "forestry": 60, "engineering": 150 } }, "health": { neighbors: { "pharmacy": 120, "engineering": 280 } }, "humanities": { neighbors: { "business": 150, "law": 180, "idl": 100, "prempeh": 350 } }, "idl": { neighbors: { "humanities": 100, "business": 140 } }, "forestry": { neighbors: { "agriculture": 60, "engineering": 180 } }, "grinds": { neighbors: { "prempeh": 85 } } };
 function getWalkingDistanceMeters(fromId, toId) { if (fromId === toId) return 30; const graph = KNUST_WALK_GRAPH; if (!graph[fromId] || !graph[toId]) return 500; const dist = {}; Object.keys(graph).forEach(k => dist[k] = Infinity); dist[fromId] = 0; const visited = {}; for (let i = 0; i < Object.keys(graph).length; i++) { let min = Infinity, node = null; Object.keys(dist).forEach(n => { if (!visited[n] && dist[n] < min) { min = dist[n]; node = n; } }); if (!node) break; visited[node] = true; Object.entries(graph[node].neighbors || {}).forEach(([nbr, w]) => { if (dist[node] + w < dist[nbr]) dist[nbr] = dist[node] + w; }); } return dist[toId] || 500; }
@@ -127,7 +131,7 @@ export default function App() {
   useEffect(() => { (async () => { try { const c = await AsyncStorage.getItem('cached_libraries'); if (c) { const p = JSON.parse(c); if (p.length > 0) setLibraries(p); } const fav = await AsyncStorage.getItem('favLibId'); if (fav) setFavLibId(fav); const consent = await AsyncStorage.getItem('consentGiven'); if (consent === '1') setConsentGiven(true); const cr = await AsyncStorage.getItem('cached_latestReports'); if (cr) setLatestReports(JSON.parse(cr)); } catch { } })(); }, []);
   useEffect(() => { AsyncStorage.setItem('cached_libraries', JSON.stringify(libraries)).catch(() => { }); }, [libraries]);
   useEffect(() => { if (Object.keys(latestReports).length > 0) AsyncStorage.setItem('cached_latestReports', JSON.stringify(latestReports)).catch(() => { }); }, [latestReports]);
-  useEffect(() => { const unsub = onSnapshot(collection(db, "libraries"), (s) => { if (s.empty) { setLibraries([]); return; } setLibraries(s.docs.map(d => { const data = d.data(); const coord = LIBRARY_COORDINATES[d.id] || {}; return { id: d.id, name: data.name || d.id, totalSeats: data.totalSeats ?? 200, availableSeats: data.availableSeats ?? 0, block: data.block || "Block A Row 1-5", latitude: data.latitude ?? coord.latitude ?? 6.67493, longitude: data.longitude ?? coord.longitude ?? -1.57123, isRealData: data.isRealData || false, lastVerified: data.lastVerified || data.updatedAt || null, confirmedStatus: data.confirmedStatus }; })); }, (e) => console.log(e.message)); return () => unsub(); }, []);
+  useEffect(() => { const unsub = onSnapshot(collection(db, "libraries"), (s) => { if (s.empty) { setLibraries(DEMO_LIBRARY_DATA); return; } setLibraries(s.docs.map(d => { const data = d.data(); const coord = LIBRARY_COORDINATES[d.id] || {}; return { id: d.id, name: data.name || d.id, totalSeats: data.totalSeats ?? 200, availableSeats: data.availableSeats ?? 0, block: data.block || "Block A Row 1-5", latitude: data.latitude ?? coord.latitude ?? 6.67493, longitude: data.longitude ?? coord.longitude ?? -1.57123, isRealData: data.isRealData || false, demoData: data.demoData || false, lastVerified: data.lastVerified || data.updatedAt || null, confirmedStatus: data.confirmedStatus }; })); }, (e) => console.log(e.message)); return () => unsub(); }, []);
   useEffect(() => { if (!user) return; const setOnline = () => setDoc(doc(db, "users", user.uid), { presence: 'online', lastSeen: serverTimestamp() }, { merge: true }).catch(() => { }); const setOffline = () => setDoc(doc(db, "users", user.uid), { presence: 'offline', lastSeen: serverTimestamp() }, { merge: true }).catch(() => { }); setOnline(); registerPushToken(user.uid); const sub = AppState.addEventListener('change', (state) => { appStateRef.current = state; if (state === 'active') setOnline(); else if (state === 'background' || state === 'inactive') setOffline(); }); return () => { setOffline(); sub.remove(); }; }, [user]);
   useEffect(() => { if (!user) { setOnlineCount(0); return; } const unsub = onSnapshot(query(collection(db, "users"), where("presence", "==", "online")), s => { const now = Date.now() / 1000; let count = 0; s.forEach(d => { if (now - toSeconds(d.data().lastSeen) < 180) count++; }); setOnlineCount(count); }, () => { }); return () => unsub(); }, [user]);
   useEffect(() => { if (!user) return; const beat = setInterval(() => { if (appStateRef.current !== 'active') return; setDoc(doc(db, "users", user.uid), { presence: 'online', lastSeen: serverTimestamp() }, { merge: true }).catch(() => { }); }, 60000); return () => clearInterval(beat); }, [user]);
@@ -135,24 +139,256 @@ export default function App() {
   useEffect(() => { if (!user) return; const un1 = onSnapshot(query(collection(db, "reports"), where("userId", "==", user.uid), orderBy("createdAt", "desc"), limit(20)), s => setMyReportsList(s.docs.map(d => ({ id: d.id, ...d.data() }))), () => { }); const un2 = onSnapshot(query(collection(db, "leavingReports"), where("userId", "==", user.uid), orderBy("createdAt", "desc"), limit(20)), s => setMyLeavesList(s.docs.map(d => ({ id: d.id, ...d.data() }))), () => { }); const un3 = onSnapshot(query(collection(db, "payments"), where("userId", "==", user.uid), orderBy("createdAt", "desc"), limit(20)), s => setMyPurchasesList(s.docs.map(d => ({ id: d.id, ...d.data() }))), () => { }); const un4 = onSnapshot(collection(db, "watchlist"), s => { const counts = {}; s.forEach(d => { const lid = d.data().libraryId; counts[lid] = (counts[lid] || 0) + 1; }); setWatchCounts(counts); }, () => { }); return () => { un1(); un2(); un3(); un4(); }; }, [user]);
   useEffect(() => { let unsubs = []; const unsubAuth = onAuthStateChanged(auth, async u => { unsubs.forEach(fn => { try { fn(); } catch { } }); unsubs = []; setUser(u); setAuthLoading(false); if (u) { unsubs.push(onSnapshot(query(collection(db, "reports"), orderBy("createdAt", "desc"), limit(20)), s => { const map = {}; s.docs.forEach(d => { const data = { id: d.id, ...d.data() }; if (!map[data.libraryId]) map[data.libraryId] = data; }); setLatestReports(map); }, () => { })); unsubs.push(onSnapshot(query(collection(db, "watchlist"), where("userId", "==", u.uid)), s => setWatchlist(s.docs.map(d => d.data().libraryId)), () => { })); unsubs.push(onSnapshot(doc(db, "users", u.uid), d => { if (d.exists()) { const data = d.data(); setExtraWatches(data.extraWatches || 0); setIsPremium(data.isPremium || false); if (data.favLibId) setFavLibId(data.favLibId); } }, () => { })); unsubs.push(onSnapshot(doc(db, "usersPublic", u.uid), d => { if (d.exists()) setMyPublicProfile(d.data()); }, () => { })); unsubs.push(onSnapshot(query(collection(db, "leavingAssignments"), where("assignedTo", "==", u.uid), where("status", "==", "PENDING")), s => setMyAssignments(s.docs.map(d => ({ id: d.id, ...d.data() }))), () => { })); unsubs.push(onSnapshot(query(collection(db, "queue"), where("userId", "==", u.uid), where("status", "==", "WAITING")), s => { const map = {}; s.docs.forEach(d => { const data = d.data(); map[data.libraryId] = { pos: data.position || 99, est: data.estMins || 15, id: d.id }; }); setQueueMap(map); }, () => { })); unsubs.push(onSnapshot(query(collection(db, "reports"), where("userId", "==", u.uid), where("type", "==", "REPORT")), s => setTotalReportsCount(s.size), () => { })); unsubs.push(onSnapshot(query(collection(db, "leavingReports"), where("userId", "==", u.uid)), s => setTotalLeavesCount(s.size), () => { })); unsubs.push(onSnapshot(query(collection(db, "leavingReports"), orderBy("createdAt", "desc"), limit(50)), s => { const m = {}; const now = Date.now() / 1000; s.docs.forEach(d => { const dd = d.data(); if (now - toSeconds(dd.createdAt) > 15 * 60) return; if (!m[dd.libraryId]) m[dd.libraryId] = []; m[dd.libraryId].push({ id: d.id, ...dd }); }); setLeavingSoonMap(m); }, () => { })); } }); return () => { unsubs.forEach(fn => { try { fn(); } catch { } }); unsubAuth(); }; }, []);
   const setFavourite = async (libId) => { setFavLibId(libId); await AsyncStorage.setItem('favLibId', libId); if (user) await setDoc(doc(db, "users", user.uid), { favLibId: libId }, { merge: true }).catch(() => { }); Alert.alert("My Library set", "App will open here next time"); };
-  const verifyInsideLibrary = async (reportedLib) => { if (Platform.OS === 'web' || !Location) return { allowed: true, distance: 0, accuracy: 0 }; try { const { status } = await Location.requestForegroundPermissionsAsync(); if (status !== 'granted') { Alert.alert("Allow location"); return { allowed: false, distance: 999, accuracy: 999 }; } const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced }); if (await checkAndroidMockNative(pos)) { Alert.alert("Fake GPS detected"); return { allowed: false, distance: 999, accuracy: 999 }; } if (await velocityCheck(pos)) { Alert.alert("Teleport detected"); return { allowed: false, distance: 999, accuracy: 999 }; } const coords = getLibCoords(reportedLib); const dist = getDistanceMeters(pos.coords.latitude, pos.coords.longitude, coords.latitude, coords.longitude); const acc = pos.coords.accuracy || 999; if (acc > 100) { Alert.alert(`Bad GPS ${Math.round(acc)}m`); return { allowed: false, distance: Math.round(dist), accuracy: Math.round(acc) }; } if (dist > 500) { Alert.alert(`You are ${Math.round(dist)}m away`); return { allowed: false, distance: Math.round(dist), accuracy: Math.round(acc) }; } return { allowed: true, distance: Math.round(dist), accuracy: Math.round(acc) }; } catch { return { allowed: false, distance: 999, accuracy: 999 }; } };
-  const getConsensusSeats = async (libraryId, newVal) => { try { const q = query(collection(db, "reports"), where("libraryId", "==", libraryId), orderBy("createdAt", "desc"), limit(20)); const snap = await getDocs(q); const values = []; const tenAgo = Date.now() / 1000 - 600; for (const ds of snap.docs) { const data = ds.data(); if (toSeconds(data.createdAt) > tenAgo && typeof data.availableSeats === 'number' && data.availableSeats >= 0 && (data.disputes?.length || 0) < 2) values.push(data.availableSeats); } values.push(Number(newVal)); values.sort((a, b) => a - b); const mid = Math.floor(values.length / 2); return values.length % 2 !== 0 ? values[mid] : Math.round((values[mid - 1] + values[mid]) / 2); } catch { return Number(newVal); } };
+  const verifyInsideLibrary = async (reportedLib) => {
+    try {
+      let pos;
+      if (Platform.OS === 'web') {
+        const geolocation = globalThis.navigator?.geolocation;
+        if (!geolocation) throw new Error("Location is unavailable in this browser");
+        pos = await new Promise((resolve, reject) => geolocation.getCurrentPosition(resolve, reject, { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }));
+      } else {
+        if (!Location) throw new Error("Location services are unavailable");
+        const { status } = await Location.requestForegroundPermissionsAsync();
+        if (status !== 'granted') {
+          Alert.alert("Allow location");
+          return { allowed: false, distance: 999, accuracy: 999 };
+        }
+        pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
+      }
+      if (await checkAndroidMockNative(pos)) {
+        Alert.alert("Fake GPS detected");
+        return { allowed: false, distance: 999, accuracy: 999 };
+      }
+      if (await velocityCheck(pos)) {
+        Alert.alert("Teleport detected");
+        return { allowed: false, distance: 999, accuracy: 999 };
+      }
+      const coords = getLibCoords(reportedLib);
+      const latitude = pos.coords.latitude;
+      const longitude = pos.coords.longitude;
+      const dist = getDistanceMeters(latitude, longitude, coords.latitude, coords.longitude);
+      const accuracy = pos.coords.accuracy || 999;
+      if (accuracy > 100) {
+        Alert.alert(`Bad GPS ${Math.round(accuracy)}m`);
+        return { allowed: false, distance: Math.round(dist), accuracy: Math.round(accuracy) };
+      }
+      if (dist > 500) {
+        Alert.alert(`You are ${Math.round(dist)}m away`);
+        return { allowed: false, distance: Math.round(dist), accuracy: Math.round(accuracy) };
+      }
+      return { allowed: true, distance: Math.round(dist), accuracy: Math.round(accuracy), latitude, longitude };
+    } catch (e) {
+      Alert.alert("Location check failed", e.message || "Enable location services and try again.");
+      return { allowed: false, distance: 999, accuracy: 999 };
+    }
+  };
   const checkRateLimit = async (libraryId) => { try { const q = query(collection(db, "reports"), where("userId", "==", user.uid), where("libraryId", "==", libraryId), orderBy("createdAt", "desc"), limit(1)); const snap = await getDocs(q); if (!snap.empty) { const diffMins = (Date.now() / 1000 - toSeconds(snap.docs[0].data().createdAt)) / 60; if (diffMins < 5) { Alert.alert(`Wait ${Math.ceil(5 - diffMins)}m`); return false; } } return true; } catch { return true; } };
-  const takePhoto = async () => { try { const perm = await ImagePicker.requestCameraPermissionsAsync(); if (!perm.granted) { Alert.alert("Camera permission needed"); return; } const result = await ImagePicker.launchCameraAsync({ quality: 0.3, allowsEditing: false, exif: true, base64: true }); if (!result.canceled) { const asset = result.assets[0]; if (asset.fileSize && asset.fileSize > MAX_PHOTO_SIZE_KB * 1024) { Alert.alert("Photo too large"); return; } setReportPhoto(asset); setPhotoTakenAt(Date.now()); if (Location) { try { const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Highest }); setPhotoLocation({ lat: pos.coords.latitude, lng: pos.coords.longitude, accuracy: pos.coords.accuracy || 999 }); } catch { setPhotoLocation(null); } } } } catch (e) { Alert.alert("Camera error", e.message); } };
+  const takePhoto = async () => {
+    try {
+      const perm = await ImagePicker.requestCameraPermissionsAsync();
+      if (!perm.granted) {
+        Alert.alert("Camera permission needed");
+        return;
+      }
+      const result = await ImagePicker.launchCameraAsync({ quality: 0.3, allowsEditing: false, exif: true, base64: true });
+      if (result.canceled) return;
+      const asset = result.assets[0];
+      if (asset.fileSize && asset.fileSize > MAX_PHOTO_SIZE_KB * 1024) {
+        Alert.alert("Photo too large");
+        return;
+      }
+      setReportPhoto(asset);
+      setPhotoTakenAt(Date.now());
+      try {
+        let pos;
+        if (Platform.OS === 'web') {
+          const geolocation = globalThis.navigator?.geolocation;
+          if (!geolocation) throw new Error("Location is unavailable in this browser");
+          pos = await new Promise((resolve, reject) => geolocation.getCurrentPosition(resolve, reject, { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }));
+        } else {
+          if (!Location) throw new Error("Location services are unavailable");
+          const permission = await Location.requestForegroundPermissionsAsync();
+          if (permission.status !== 'granted') throw new Error("Location permission is required for a report");
+          pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Highest });
+        }
+        setPhotoLocation({ lat: pos.coords.latitude, lng: pos.coords.longitude, accuracy: pos.coords.accuracy || 999 });
+      } catch (e) {
+        setPhotoLocation(null);
+        Alert.alert("Photo location required", e.message || "Enable location and take the photo again.");
+      }
+    } catch (e) {
+      Alert.alert("Camera error", e.message);
+    }
+  };
   const getEffectiveData = (lib) => { if (!lib) return { seats: 0, lastVerified: null }; const latest = latestReports[lib.id]; const libSeats = Math.max(0, Math.min(lib.totalSeats || 500, Number(lib.availableSeats) || 0)); const libTime = toSeconds(lib.lastVerified); if (latest) { const repTime = toSeconds(latest.createdAt); if (libTime > repTime) return { seats: libSeats, lastVerified: lib.lastVerified }; const eff = latest.consensusSeats ?? latest.availableSeats ?? 0; if (eff === -1) return { seats: libSeats, lastVerified: lib.lastVerified }; return { seats: Math.max(0, Math.min(lib.totalSeats || 500, Number(eff) || 0)), lastVerified: latest.createdAt }; } return { seats: libSeats, lastVerified: lib.lastVerified }; };
   const filteredLibraries = useMemo(() => libraries.filter(l => !search || l.name.toLowerCase().includes(search.toLowerCase())).sort((a, b) => { if (a.id === favLibId) return -1; if (b.id === favLibId) return 1; return getEffectiveData(b).seats - getEffectiveData(a).seats; }), [libraries, search, favLibId, latestReports]);
   const totalFree = useMemo(() => libraries.reduce((a, b) => a + getEffectiveData(b).seats, 0), [libraries, latestReports]);
   const favLib = favLibId ? libraries.find(l => l.id === favLibId) : null;
   const buildTodayReportText = () => { const lines = [`📚 StudySpace - Today's Report`, `📅 ${new Date().toDateString()} • KNUST`, ``, `🟢 ${totalFree} FREE SEATS NOW • 🟢 ${onlineCount} online`, ``]; libraries.forEach(lib => { const eff = getEffectiveData(lib); const occ = Math.min(100, Math.round(((lib.totalSeats - eff.seats) / lib.totalSeats) * 100)); const status = eff.seats <= 0 ? `🔴 FULL` : eff.seats < lib.totalSeats * 0.3 ? `🟡 ${eff.seats} FREE` : `🟢 ${eff.seats} FREE`; lines.push(`${status} • ${lib.name} • ${occ}% full • 👀 ${watchCounts[lib.id] || 0} watching • Updated ${formatTimeAgo(eff.lastVerified)}`); }); const fullLibs = libraries.filter(l => getEffectiveData(l).seats <= 0); const freeLibs = libraries.filter(l => getEffectiveData(l).seats > 0).sort((a, b) => getEffectiveData(b).seats - getEffectiveData(a).seats); lines.push(``, `💡 Librarian Insight:`); if (fullLibs.length === 0) lines.push(`All libraries have space. No crowding.`); else if (freeLibs.length === 0) lines.push(`All libraries FULL. Consider opening extra study rooms.`); else lines.push(`${fullLibs.map(l => l.name).join(', ')} FULL. Send students to ${freeLibs[0]?.name} - ${getEffectiveData(freeLibs[0]).seats} FREE seats.`); lines.push(``, `Data: Real student reports via StudySpace. Porter is final authority.`, `Download StudySpace to see live seats.`); return lines.join('\n'); };
   const shareTodayReport = async () => { try { await Share.share({ message: buildTodayReportText(), title: "StudySpace Today's Report" }); } catch (e) { Alert.alert(e.message); } };
-  const handleHoldSeat = async (lib) => { if (isHolding) return; setIsHolding(true); try { if (myHolds.length > 0) { Alert.alert("You already have a Hold", "Finish or release your current hold first."); return; } if (myAssignments.length > 0) { Alert.alert("You already have a seat assigned", "Claim or decline it first."); return; } const leavingNow = leavingSoonMap[lib.id] || []; if (leavingNow.length === 0) { Alert.alert("No Seat To Hold", "No one is leaving " + lib.name + " right now.\n\nJoin Queue instead."); return; } const real = leavingNow[0]; await addDoc(collection(db, "leavingAssignments"), { libraryId: lib.id, libraryName: lib.name, assignedTo: user.uid, assignedFrom: real.userId || "LEAVING_USER", block: real.block, row: real.row, status: "PENDING", type: "HOLD", createdAt: serverTimestamp(), expiresAt: Timestamp.fromDate(new Date(Date.now() + HOLD_MINS * 60 * 1000)) }); Alert.alert(`Seat Held for ${HOLD_MINS} mins!`, `Block ${real.block} Row ${real.row} locked for you.\n\nRUSH! Claim inside library within ${HOLD_MINS} mins.`); } catch (e) { Alert.alert(e.message); } finally { setIsHolding(false); } };
-  const handleReleaseHold = async (hold) => { try { await updateDoc(doc(db, "leavingAssignments", hold.id), { status: "DECLINED", declinedAt: serverTimestamp() }); Alert.alert("Hold Released", "Seat passed to next person."); } catch (e) { Alert.alert(e.message); } };
-  const handleClaimAssignment = async (assignment) => { try { if (toSeconds(assignment.expiresAt) < Date.now() / 1000) { Alert.alert("Expired", "Your hold expired."); await updateDoc(doc(db, "leavingAssignments", assignment.id), { status: "EXPIRED" }).catch(() => { }); return; } const libForCheck = libraries.find(l => l.id === assignment.libraryId) || { id: assignment.libraryId, name: assignment.libraryName }; const check = await verifyInsideLibrary(libForCheck); if (!check.allowed) { Alert.alert("You are not inside yet", "Go to the library first, then tap Claim."); return; } await updateDoc(doc(db, "leavingAssignments", assignment.id), { status: "CLAIMED", claimedAt: serverTimestamp() }); const q = query(collection(db, "queue"), where("libraryId", "==", assignment.libraryId), where("userId", "==", user.uid), where("status", "==", "WAITING")); const snap = await getDocs(q); for (const d of snap.docs) await updateDoc(doc(db, "queue", d.id), { status: "LEFT", leftAt: serverTimestamp() }); const expiresAt = Timestamp.fromDate(new Date(Date.now() + 3 * 60 * 60 * 1000)); await setDoc(doc(db, "activeSeats", `${user.uid}_${assignment.libraryId}`), { userId: user.uid, libraryId: assignment.libraryId, libraryName: assignment.libraryName, enteredAt: serverTimestamp(), expiresAt, status: "ACTIVE" }).catch(() => { }); setSeatTimer({ libraryId: assignment.libraryId, libraryName: assignment.libraryName, expiresAt: expiresAt.toMillis() }); Alert.alert("Seat Claimed!", `Go to ${assignment.libraryName} Block ${assignment.block} Row ${assignment.row} now.`); } catch (e) { Alert.alert(e.message); } };
-  const handleDeclineAssignment = async (assignment) => { try { await updateDoc(doc(db, "leavingAssignments", assignment.id), { status: "DECLINED", declinedAt: serverTimestamp() }); Alert.alert("Declined", "Seat passed to next person."); } catch (e) { Alert.alert(e.message); } };
-  const handleLeaveSeat = async (lib) => { if (isLeavingAction) return; setIsLeavingAction(true); try { if (isOffline) { Alert.alert("You are offline"); return; } const check = await verifyInsideLibrary(lib); if (!check.allowed) return; const freeBlock = String.fromCharCode(65 + Math.floor(Math.random() * 3)); const freeRow = Math.floor(Math.random() * 8) + 1; await addDoc(collection(db, "leavingReports"), { libraryId: lib.id, libraryName: lib.name, block: freeBlock, row: freeRow, userId: user.uid, createdAt: serverTimestamp() }); if (DEMO_MODE) { await demoServer_onLeave({ libraryId: lib.id, libraryName: lib.name, block: freeBlock, row: freeRow, userId: user.uid }); await demoServer_recalcQueue(lib.id); } if (mySeatTimerRef.current?.libraryId === lib.id) { await updateDoc(doc(db, "activeSeats", `${user.uid}_${lib.id}`), { status: "LEFT" }).catch(() => { }); setSeatTimer(null); setShowStillThere(false); } Alert.alert(`You left! Block ${freeBlock} Row ${freeRow} now FREE • +5 Karma`, `Server gave this seat to next in queue if anyone is waiting.`); setDetailLib(null); } catch (e) { Alert.alert(e.message); } finally { setIsLeavingAction(false); } };
-  const doEnter = async (lib) => { if (isLeavingAction) return; setIsLeavingAction(true); try { if (isOffline) { Alert.alert("You are offline"); return; } if (getEffectiveData(lib).seats <= 0) { Alert.alert("Library is FULL", lib.name + " has 0 FREE seats.\n\nJoin Queue instead."); return; } const check = await verifyInsideLibrary(lib); if (!check.allowed) return; await addDoc(collection(db, "reports"), { libraryId: lib.id, libraryName: lib.name, availableSeats: -1, status: getStatusFromSeats(Math.max(0, getEffectiveData(lib).seats - 1), lib.totalSeats), userId: user?.uid || "anon", distance: check.distance, accuracy: check.accuracy, type: 'ENTER', createdAt: serverTimestamp(), hasPhoto: false }); if (DEMO_MODE) { const newSeats = Math.max(0, getEffectiveData(lib).seats - 1); await demoServer_onEnter({ libraryId: lib.id, newSeats }); } const expiresAt = Timestamp.fromDate(new Date(Date.now() + 3 * 60 * 60 * 1000)); await setDoc(doc(db, "activeSeats", `${user.uid}_${lib.id}`), { userId: user.uid, libraryId: lib.id, libraryName: lib.name, enteredAt: serverTimestamp(), expiresAt, status: "ACTIVE" }); setSeatTimer({ libraryId: lib.id, libraryName: lib.name, expiresAt: expiresAt.toMillis() }); Alert.alert("Entered -1 seat", "Your seat is reserved for 3 hours."); setDetailLib(null); } catch (e) { Alert.alert(e.message); } finally { setIsLeavingAction(false); } };
+  const handleHoldSeat = async (lib) => {
+    if (isHolding) return;
+    setIsHolding(true);
+    try {
+      if (myHolds.length > 0) {
+        Alert.alert("You already have a Hold", "Finish or release your current hold first.");
+        return;
+      }
+      if (myAssignments.length > 0) {
+        Alert.alert("You already have a seat assigned", "Claim or decline it first.");
+        return;
+      }
+      if ((leavingSoonMap[lib.id] || []).length === 0) {
+        Alert.alert("No Seat To Hold", "No one is leaving " + lib.name + " right now.\n\nJoin Queue instead.");
+        return;
+      }
+      const result = await callCloudFunction("holdSeat", { libraryId: lib.id });
+      Alert.alert(`Seat Held for ${HOLD_MINS} mins!`, `Block ${result.block} Row ${result.row} locked for you.\n\nRUSH! Claim inside library within ${HOLD_MINS} mins.`);
+    } catch (e) {
+      Alert.alert(e.message);
+    } finally {
+      setIsHolding(false);
+    }
+  };
+  const handleReleaseHold = async (hold) => {
+    try {
+      await callCloudFunction("declineAssignment", { assignmentId: hold.id });
+      Alert.alert("Hold Released", "Seat passed to next person.");
+    } catch (e) {
+      Alert.alert(e.message);
+    }
+  };
+  const handleClaimAssignment = async (assignment) => {
+    try {
+      if (toSeconds(assignment.expiresAt) < Date.now() / 1000) {
+        Alert.alert("Expired", "Your hold expired.");
+        return;
+      }
+      const libForCheck = libraries.find(l => l.id === assignment.libraryId) || { id: assignment.libraryId, name: assignment.libraryName };
+      const check = await verifyInsideLibrary(libForCheck);
+      if (!check.allowed) {
+        Alert.alert("You are not inside yet", "Go to the library first, then tap Claim.");
+        return;
+      }
+      await callCloudFunction("claimAssignment", {
+        assignmentId: assignment.id,
+        userLat: check.latitude,
+        userLng: check.longitude,
+        accuracy: check.accuracy,
+      });
+      const expiresAt = Timestamp.fromDate(new Date(Date.now() + 3 * 60 * 60 * 1000));
+      setSeatTimer({ libraryId: assignment.libraryId, libraryName: assignment.libraryName, expiresAt: expiresAt.toMillis() });
+      Alert.alert("Seat Claimed!", `Go to ${assignment.libraryName} Block ${assignment.block} Row ${assignment.row} now.`);
+    } catch (e) {
+      Alert.alert(e.message);
+    }
+  };
+  const handleDeclineAssignment = async (assignment) => {
+    try {
+      await callCloudFunction("declineAssignment", { assignmentId: assignment.id });
+      Alert.alert("Declined", "Seat passed to next person.");
+    } catch (e) {
+      Alert.alert(e.message);
+    }
+  };
+  const handleLeaveSeat = async (lib) => {
+    if (isLeavingAction) return;
+    setIsLeavingAction(true);
+    try {
+      if (isOffline) {
+        Alert.alert("You are offline");
+        return;
+      }
+      const check = await verifyInsideLibrary(lib);
+      if (!check.allowed) return;
+      const freeBlock = String.fromCharCode(65 + Math.floor(Math.random() * 3));
+      const freeRow = Math.floor(Math.random() * 8) + 1;
+      await callCloudFunction("leaveLibrary", {
+        libraryId: lib.id,
+        block: freeBlock,
+        row: freeRow,
+        userLat: check.latitude,
+        userLng: check.longitude,
+        accuracy: check.accuracy,
+      });
+      if (mySeatTimerRef.current?.libraryId === lib.id) {
+        setSeatTimer(null);
+        setShowStillThere(false);
+      }
+      Alert.alert(`You left! Block ${freeBlock} Row ${freeRow} now FREE • +5 Karma`, "Your update was shared with the queue.");
+      setDetailLib(null);
+    } catch (e) {
+      Alert.alert(e.message);
+    } finally {
+      setIsLeavingAction(false);
+    }
+  };
+  const doEnter = async (lib) => {
+    if (isLeavingAction) return;
+    setIsLeavingAction(true);
+    try {
+      if (isOffline) {
+        Alert.alert("You are offline");
+        return;
+      }
+      if (getEffectiveData(lib).seats <= 0) {
+        Alert.alert("Library is FULL", lib.name + " has 0 FREE seats.\n\nJoin Queue instead.");
+        return;
+      }
+      const check = await verifyInsideLibrary(lib);
+      if (!check.allowed) return;
+      const result = await callCloudFunction("enterLibrary", {
+        libraryId: lib.id,
+        userLat: check.latitude,
+        userLng: check.longitude,
+        accuracy: check.accuracy,
+      });
+      const expiresAt = Timestamp.fromDate(new Date(Date.now() + 3 * 60 * 60 * 1000));
+      setSeatTimer({ libraryId: lib.id, libraryName: lib.name, expiresAt: expiresAt.toMillis() });
+      Alert.alert("Entered -1 seat", `${result.newSeats} seats remain at ${lib.name}. Your seat is reserved for 3 hours.`);
+      setDetailLib(null);
+    } catch (e) {
+      Alert.alert(e.message);
+    } finally {
+      setIsLeavingAction(false);
+    }
+  };
   const handlePaidConfirm = async () => { try { if (isOffline) { Alert.alert("You are offline"); return; } await addDoc(collection(db, "payments"), { userId: user.uid, libraryId: pendingPayLib?.id || null, libraryName: pendingPayLib?.name || null, amount: 1, currency: "GHS", provider: "paystack", status: "PENDING_VERIFICATION", createdAt: serverTimestamp(), paystackReference: `PSK_${Date.now()}_${user.uid.slice(0, 6)}` }); setShowPay(false); Alert.alert("Payment Received!", "Admin will verify with Paystack reference and turn on Premium."); if (pendingPayLib) setTimeout(() => toggleWatchlist(pendingPayLib), 500); } catch (e) { Alert.alert(e.message); } };
-  const toggleWatchlist = async (lib) => { if (isWatching) return; setIsWatching(true); try { if (isOffline) { Alert.alert("You are offline"); return; } const q = query(collection(db, "queue"), where("libraryId", "==", lib.id), where("userId", "==", user.uid), where("status", "==", "WAITING")); const snap = await getDocs(q); if (!snap.empty) { for (const d of snap.docs) await updateDoc(doc(db, "queue", d.id), { status: "LEFT", leftAt: serverTimestamp() }); const wq = query(collection(db, "watchlist"), where("libraryId", "==", lib.id), where("userId", "==", user.uid)); const wsnap = await getDocs(wq); for (const d of wsnap.docs) await deleteDoc(doc(db, "watchlist", d.id)); if (DEMO_MODE) await demoServer_recalcQueue(lib.id); return; } const maxAllowed = (isPremium ? 5 : 3) + (extraWatches || 0); if (watchlist.length >= maxAllowed) { setPendingPayLib(lib); setShowPay(true); return; } const isFull = getEffectiveData(lib).seats <= 0; await addDoc(collection(db, "queue"), { libraryId: lib.id, libraryName: lib.name, userId: user.uid, status: "WAITING", createdAt: serverTimestamp() }); await addDoc(collection(db, "watchlist"), { libraryId: lib.id, libraryName: lib.name, userId: user.uid, createdAt: serverTimestamp() }); if (DEMO_MODE) await demoServer_recalcQueue(lib.id); Alert.alert(isFull ? "You're in queue!" : "Watching", isFull ? "We'll notify you when a seat frees up." : "We'll alert you when it gets full / free."); } catch (e) { Alert.alert(e.message); } finally { setIsWatching(false); } };
+  const toggleWatchlist = async (lib) => {
+    if (isWatching) return;
+    setIsWatching(true);
+    try {
+      if (isOffline) {
+        Alert.alert("You are offline");
+        return;
+      }
+      const q = query(collection(db, "queue"), where("libraryId", "==", lib.id), where("userId", "==", user.uid), where("status", "==", "WAITING"));
+      const snap = await getDocs(q);
+      if (!snap.empty) {
+        for (const item of snap.docs) await updateDoc(doc(db, "queue", item.id), { status: "LEFT", leftAt: serverTimestamp() });
+        const wq = query(collection(db, "watchlist"), where("libraryId", "==", lib.id), where("userId", "==", user.uid));
+        const wsnap = await getDocs(wq);
+        for (const item of wsnap.docs) await deleteDoc(doc(db, "watchlist", item.id));
+        await callCloudFunction("recalculateQueue", { libraryId: lib.id });
+        return;
+      }
+      const maxAllowed = (isPremium ? 5 : 3) + (extraWatches || 0);
+      if (watchlist.length >= maxAllowed) {
+        setPendingPayLib(lib);
+        setShowPay(true);
+        return;
+      }
+      const isFull = getEffectiveData(lib).seats <= 0;
+      await addDoc(collection(db, "queue"), { libraryId: lib.id, libraryName: lib.name, userId: user.uid, status: "WAITING", createdAt: serverTimestamp() });
+      await addDoc(collection(db, "watchlist"), { libraryId: lib.id, libraryName: lib.name, userId: user.uid, createdAt: serverTimestamp() });
+      await callCloudFunction("recalculateQueue", { libraryId: lib.id });
+      Alert.alert(isFull ? "You're in queue!" : "Watching", isFull ? "We'll notify you when a seat frees up." : "We'll alert you when it gets full / free.");
+    } catch (e) {
+      Alert.alert(e.message);
+    } finally {
+      setIsWatching(false);
+    }
+  };
   const handleAuth = async (isRegister) => {
     if (isAuthBusy) return; setIsAuthBusy(true);
     try {
@@ -163,14 +399,30 @@ export default function App() {
       if (password.length < 6) { Alert.alert("Password must be 6+ characters"); return; }
       if (isRegister) {
         if (cleanPhone.length < 10) { Alert.alert("Enter your real phone number", "We use phone to stop one person creating many accounts."); return; }
-        const phoneQuery = query(collection(db, "users"), where("phone", "==", cleanPhone), limit(1));
-        const phoneSnap = await getDocs(phoneQuery);
-        if (!phoneSnap.empty) { Alert.alert("Phone Already Used", "This phone number already has an account.\n\nTap 'Forgot Password?' to recover that account.\n\nOne phone = One account."); return; }
         const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
-        await setDoc(doc(db, "users", cred.user.uid), { email: cleanEmail, phone: cleanPhone, createdAt: serverTimestamp(), isPremium: false, presence: 'online' });
-        await setDoc(doc(db, "usersPublic", cred.user.uid), { displayName: cleanEmail.split('@')[0] || 'Student', karma: 100, reportsCount: 0, leavesCount: 0, isPremium: false, createdAt: serverTimestamp() }).catch(() => {});
+        try {
+          await callCloudFunction("registerUser", { email: cleanEmail, phone: cleanPhone });
+        } catch (error) {
+          if (error.code === "functions/already-exists") {
+            await deleteUser(cred.user);
+            Alert.alert("Phone Already Used", "This phone number already has an account.\n\nTap 'Forgot Password?' to recover that account.\n\nOne phone = One account.");
+            return;
+          }
+          throw error;
+        }
         Alert.alert("Account created!", "Welcome to StudySpace\n\nOne account per student.");
-      } else { await signInWithEmailAndPassword(auth, cleanEmail, password); }
+      } else {
+        const cred = await signInWithEmailAndPassword(auth, cleanEmail, password);
+        const privateProfile = await getDoc(doc(db, "users", cred.user.uid));
+        const publicProfile = await getDoc(doc(db, "usersPublic", cred.user.uid));
+        if (!privateProfile.exists() || !publicProfile.exists()) {
+          if (cleanPhone.length < 10) {
+            Alert.alert("Profile setup required", "Enter the phone number linked to your account, then log in again.");
+            return;
+          }
+          await callCloudFunction("registerUser", { email: cleanEmail, phone: cleanPhone });
+        }
+      }
     } catch (e) {
       if (e.code === 'auth/email-already-in-use') { Alert.alert("Account Already Exists", "This KNUST email already has an account.\n\nTap Login, or Forgot Password? to reset."); }
       else if (e.code === 'auth/invalid-credential' || e.code === 'auth/wrong-password' || e.code === 'auth/user-not-found') { Alert.alert("Wrong Email or Password", "Check your KNUST email and password.\n\nTap Forgot Password? if you forgot."); }
@@ -178,11 +430,85 @@ export default function App() {
     } finally { setIsAuthBusy(false); }
   };
   const handleForgotPassword = async () => { const clean = forgotEmail.trim().toLowerCase(); if (!clean.includes('@')) { Alert.alert("Enter a valid email"); return; } setIsSendingReset(true); try { await sendPasswordResetEmail(auth, clean); Alert.alert("Check your email!", `We sent a reset link to ${clean}\n\nCheck Inbox + Spam. Click link to set new password, then come back and Login.`); setShowForgot(false); } catch (e) { Alert.alert("Could not send", e.message); } setIsSendingReset(false); };
-  const submitReport = async () => { const target = selectedLib || detailLib; if (!target) return; if (isOffline) { Alert.alert("You are offline"); return; } const checkValid = validateSeats(reportSeats, target); if (!checkValid.ok) { Alert.alert(checkValid.msg); return; } const seatsNum = checkValid.value; if (!reportPhoto) { Alert.alert("Photo Required", "Take a LIVE photo of the seats to prove your report."); return; } if (isSubmittingReport) return; setIsSubmittingReport(true); try { if (!(await checkRateLimit(target.id))) return; const check = await verifyInsideLibrary(target); if (!check.allowed) return; if (photoTakenAt && Date.now() - photoTakenAt > PHOTO_MAX_AGE_MS) { Alert.alert("Photo too old"); return; } if (!photoLocation) { Alert.alert("Photo location missing", "Turn on location for camera. Retake photo."); return; } if (photoLocation && target.latitude && target.longitude) { const pd = getDistanceMeters(photoLocation.lat, photoLocation.lng, target.latitude, target.longitude); if (pd > PHOTO_MAX_DISTANCE_M) { Alert.alert(`Photo taken ${Math.round(pd)}m away`); return; } } if (photoLocation?.accuracy > 100) { Alert.alert(`Photo GPS too weak ${Math.round(photoLocation.accuracy)}m`); return; } const consensusSeats = await getConsensusSeats(target.id, seatsNum); const statusFromSeats = getStatusFromSeats(consensusSeats, target.totalSeats); let photoUrl = null; if (reportPhoto?.base64) { try { const fileName = `reports/${target.id}/${user.uid}_${Date.now()}.jpg`; const sRef = ref(storage, fileName); await uploadString(sRef, reportPhoto.base64, 'base64', { contentType: 'image/jpeg' }); photoUrl = await getDownloadURL(sRef); } catch { photoUrl = null; } } await addDoc(collection(db, "reports"), { libraryId: target.id, libraryName: target.name, availableSeats: seatsNum, consensusSeats, status: statusFromSeats, userId: user?.uid, distance: check.distance, accuracy: check.accuracy, createdAt: serverTimestamp(), hasPhoto: true, photoUrl, type: 'REPORT' }); if (DEMO_MODE) await demoServer_onReport({ libraryId: target.id, newSeats: consensusSeats, status: statusFromSeats, userId: user.uid }); setReportSeats(''); setReportPhoto(null); setShowReportInput(false); setDetailLib(null); Alert.alert("✅ Photo Verified!", `${consensusSeats} seats saved for ${target.name}\n\n📸 LIVE photo ✓\n• Inside library ✓\n• GPS accurate ✓\n\n+10 Karma`, [{ text: "View My Photo", onPress: () => { setActivityTab('reports'); setShowActivity(true); } }, { text: "OK" }]); setImpactText(`✅ Photo Verified! ${consensusSeats} seats • +10 Karma`); setShowImpactPop(true); setTimeout(() => setShowImpactPop(false), 3000); } catch (e) { Alert.alert(e.message); } finally { setIsSubmittingReport(false); } };
+  const submitReport = async () => {
+    const target = selectedLib || detailLib;
+    if (!target) return;
+    if (isOffline) {
+      Alert.alert("You are offline");
+      return;
+    }
+    const checkValid = validateSeats(reportSeats, target);
+    if (!checkValid.ok) {
+      Alert.alert(checkValid.msg);
+      return;
+    }
+    if (!reportPhoto) {
+      Alert.alert("Photo Required", "Take a LIVE photo of the seats to prove your report.");
+      return;
+    }
+    if (isSubmittingReport) return;
+    setIsSubmittingReport(true);
+    try {
+      if (!(await checkRateLimit(target.id))) return;
+      const check = await verifyInsideLibrary(target);
+      if (!check.allowed) return;
+      if (!photoTakenAt || Date.now() - photoTakenAt > PHOTO_MAX_AGE_MS) {
+        Alert.alert("Photo too old", "Retake the photo before submitting your report.");
+        return;
+      }
+      if (!photoLocation) {
+        Alert.alert("Photo location missing", "Turn on location for camera. Retake photo.");
+        return;
+      }
+      if (target.latitude && target.longitude) {
+        const photoDistance = getDistanceMeters(photoLocation.lat, photoLocation.lng, target.latitude, target.longitude);
+        if (photoDistance > PHOTO_MAX_DISTANCE_M) {
+          Alert.alert(`Photo taken ${Math.round(photoDistance)}m away`);
+          return;
+        }
+      }
+      if (photoLocation.accuracy > 100) {
+        Alert.alert(`Photo GPS too weak ${Math.round(photoLocation.accuracy)}m`);
+        return;
+      }
+      if (!reportPhoto.base64) throw new Error("The selected photo could not be uploaded. Retake it and try again.");
+      const fileName = `reports/${target.id}/${user.uid}_${Date.now()}.jpg`;
+      const storageRef = ref(storage, fileName);
+      await uploadString(storageRef, reportPhoto.base64, 'base64', { contentType: 'image/jpeg' });
+      const photoUrl = await getDownloadURL(storageRef);
+      const result = await callCloudFunction("submitReport", {
+        libraryId: target.id,
+        seats: checkValid.value,
+        userLat: check.latitude,
+        userLng: check.longitude,
+        accuracy: check.accuracy,
+        photoLat: photoLocation.lat,
+        photoLng: photoLocation.lng,
+        photoAccuracy: photoLocation.accuracy,
+        photoTakenAt,
+        photoUrl,
+      });
+      const consensusSeats = result.consensus;
+      setReportSeats('');
+      setReportPhoto(null);
+      setPhotoLocation(null);
+      setPhotoTakenAt(null);
+      setShowReportInput(false);
+      setDetailLib(null);
+      Alert.alert("✅ Photo Verified!", `${consensusSeats} seats saved for ${target.name}\n\n📸 LIVE photo ✓\n• Inside library ✓\n• GPS accurate ✓\n\n+10 Karma`, [{ text: "View My Photo", onPress: () => { setActivityTab('reports'); setShowActivity(true); } }, { text: "OK" }]);
+      setImpactText(`✅ Photo Verified! ${consensusSeats} seats • +10 Karma`);
+      setShowImpactPop(true);
+      setTimeout(() => setShowImpactPop(false), 3000);
+    } catch (e) {
+      Alert.alert(e.message);
+    } finally {
+      setIsSubmittingReport(false);
+    }
+  };
   if (authLoading) return (<View style={{ flex: 1, backgroundColor: '#0F172A', justifyContent: 'center', alignItems: 'center' }}><View style={{ width: 72, height: 72, borderRadius: 22, backgroundColor: 'white', alignItems: 'center', justifyContent: 'center' }}><Text style={{ fontSize: 36 }}>📚</Text></View><Text style={{ color: 'white', fontWeight: '900', fontSize: 28, marginTop: 14 }}>StudySpace</Text><Text style={{ color: '#94A3B8', marginTop: 8 }}>Loading your seats...</Text></View>);
   if (!user) return (
     <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : 'height'} keyboardVerticalOffset={Platform.OS === 'ios' ? 0 : 20}>
-    <LinearGradient colors={['#0F172A', '#1E1B4B', '#0F172A']} style={styles.containerAuth}>
+    <LinearGradient colors={['#103D2D', '#176B48', '#0F2F24']} style={styles.containerAuth}>
       <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 60 }} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets={true}>
       <View style={{ alignItems: 'center' }}>
         <View style={{ width: 78, height: 78, borderRadius: 24, backgroundColor: 'white', alignItems: 'center', justifyContent: 'center', shadowColor: '#000', shadowOpacity: 0.3, shadowRadius: 14, elevation: 8 }}><Text style={{ fontSize: 38 }}>📚</Text></View>
@@ -226,7 +552,7 @@ export default function App() {
   if (showAdmin) return <AdminPanel onClose={() => setShowAdmin(false)} user={user} />;
   return (
     <View style={styles.containerTable}>
-      <LinearGradient colors={['#0F172A', '#1E1B4B', '#312E81']} style={styles.header}>
+      <LinearGradient colors={['#103D2D', '#176B48', '#1B8057']} style={styles.header}>
         <TouchableOpacity onPress={handleTitlePress} activeOpacity={0.9}>
           <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
             <View style={{ flex: 1, paddingRight: 10 }}>
@@ -256,6 +582,7 @@ export default function App() {
       {myHolds.length > 0 && (<View style={{ marginHorizontal: 16, marginTop: 14, backgroundColor: '#FEF3C7', padding: 15, borderRadius: 18, borderWidth: 1, borderColor: '#FDE68A' }}><Text style={{ fontWeight: '900', fontSize: 13 }}>🟡 HOLD ACTIVE: {myHolds[0].libraryName} • Block {myHolds[0].block} Row {myHolds[0].row}</Text><Text style={{ color: '#92400E', fontSize: 12, marginTop: 2 }}>Expires in {Math.floor(holdCountdown / 60)}:{String(holdCountdown % 60).padStart(2, '0')} • Rush & Claim inside!</Text><View style={{ flexDirection: 'row', gap: 8, marginTop: 10 }}><TouchableOpacity onPress={() => handleClaimAssignment(myHolds[0])} style={{ flex: 1, backgroundColor: '#22C55E', padding: 12, borderRadius: 12 }}><Text style={{ textAlign: 'center', fontWeight: '900', color: 'white' }}>Claim + Check-In</Text></TouchableOpacity><TouchableOpacity onPress={() => handleReleaseHold(myHolds[0])} style={{ flex: 1, backgroundColor: '#EF4444', padding: 12, borderRadius: 12 }}><Text style={{ textAlign: 'center', fontWeight: '900', color: 'white' }}>Release Hold</Text></TouchableOpacity></View></View>)}
       <View style={styles.searchTable}><Text style={{ fontSize: 17 }}>🔍</Text><TextInput placeholder="Search library, e.g. Prempeh..." value={search} onChangeText={setSearch} style={{ flex: 1, marginLeft: 10, fontSize: 14, fontWeight: '600' }} placeholderTextColor="#94A3B8" />{search ? <TouchableOpacity onPress={() => setSearch('')}><Text style={{ fontWeight: '900', color: '#94A3B8' }}>✕</Text></TouchableOpacity> : null}</View>
       <Text style={{ marginHorizontal: 16, marginTop: 14, fontWeight: '900', fontSize: 13, color: '#0F172A' }}>Libraries near you • {filteredLibraries.length} libraries • Tap a card to open</Text>
+      {libraries.some(l => l.demoData) && <Text style={{ marginHorizontal: 16, marginTop: 8, color: '#92400E', fontSize: 12, fontWeight: '800' }}>🧪 Demo seat counts • Sample data shown because no libraries are in Firestore</Text>}
       {favLib && (<View style={{ marginHorizontal: 16, marginTop: 12, backgroundColor: '#DCFCE7', padding: 15, borderRadius: 18, borderWidth: 1, borderColor: '#BBF7D0' }}><Text style={{ fontWeight: '900' }}>⭐ My Library: {favLib.name}</Text><Text style={{ color: '#15803D', fontSize: 12, marginTop: 2 }}>{getEffectiveData(favLib).seats} FREE • {formatTimeAgo(getEffectiveData(favLib).lastVerified)}</Text><TouchableOpacity onPress={() => { setSelectedLib(favLib); setDetailLib(favLib); }} style={{ backgroundColor: '#0F172A', padding: 12, borderRadius: 12, marginTop: 10 }}><Text style={{ color: 'white', textAlign: 'center', fontWeight: '800' }}>Open My Library →</Text></TouchableOpacity></View>)}
       {myQueueAssignments.length > 0 && (<View style={{ marginHorizontal: 16, marginTop: 12, borderRadius: 18, overflow: 'hidden' }}><LinearGradient colors={['#22C55E', '#16A34A']} style={{ padding: 15 }}><Text style={{ color: 'white', fontWeight: '900', fontSize: 13 }}>🎉 YOUR TURN!</Text><Text style={{ color: 'white', fontSize: 12, marginTop: 4 }}>{myQueueAssignments[0].libraryName} • Block {myQueueAssignments[0].block} Row {myQueueAssignments[0].row} • Go in 15 min! • Must Claim INSIDE library</Text><View style={{ flexDirection: 'row', gap: 8, marginTop: 12 }}><TouchableOpacity onPress={() => handleClaimAssignment(myQueueAssignments[0])} style={{ flex: 1, backgroundColor: 'white', padding: 12, borderRadius: 12 }}><Text style={{ textAlign: 'center', fontWeight: '900', color: '#15803D' }}>Claim Seat</Text></TouchableOpacity><TouchableOpacity onPress={() => handleDeclineAssignment(myQueueAssignments[0])} style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.25)', padding: 12, borderRadius: 12 }}><Text style={{ textAlign: 'center', fontWeight: '800', color: 'white' }}>Decline</Text></TouchableOpacity></View></LinearGradient></View>)}
       <FlatList data={filteredLibraries} keyExtractor={item => item.id} contentContainerStyle={{ paddingBottom: 190, paddingTop: 12 }} renderItem={({ item }) => { const eff = getEffectiveData(item); const isGhost = getRealTimeSeats({ lastVerified: eff.lastVerified }).state === "GHOST" && eff.seats === 0; const isFree = eff.seats > 0; const walkM = getWalkingDistanceMeters(userNearestLib, item.id); const walkT = getWalkingTimeMins(walkM); const occ = Math.min(100, Math.round(((item.totalSeats - eff.seats) / item.totalSeats) * 100)); const q = queueMap[item.id]; const leavingCount = (leavingSoonMap[item.id] || []).length; return (<TouchableOpacity activeOpacity={0.92} onPress={() => { setSelectedLib(item); setDetailLib(item); setShowReportInput(false); }} style={[styles.modernCard, item.id === favLibId && { borderColor: '#22C55E', borderWidth: 2, backgroundColor: '#F0FDF4' }]}><View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' }}><View style={{ flex: 1, paddingRight: 10 }}><View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}><View style={{ width: 38, height: 38, borderRadius: 12, backgroundColor: isGhost ? '#F1F5F9' : isFree ? '#DCFCE7' : '#FEE2E2', alignItems: 'center', justifyContent: 'center' }}><Text style={{ fontSize: 18 }}>{getLibEmoji(item.id)}</Text></View><View style={{ flex: 1 }}><Text style={styles.cardTitle} numberOfLines={1}>{item.id === favLibId ? '⭐ ' : ''}{item.name}</Text><Text style={{ fontSize: 11, color: '#64748B', marginTop: 2 }}>{item.isRealData ? '✅ Verified • ' : '⚠️ Placeholder • '}{item.totalSeats} total • {item.block}</Text></View></View><Text style={{ fontSize: 11, color: '#94A3B8', marginTop: 8 }}>Updated {formatTimeAgo(eff.lastVerified)} • {item.id === favLibId ? 'Your favourite' : 'Tap to open'}</Text></View><View style={[styles.badgeModern, { backgroundColor: isGhost ? '#F1F5F9' : isFree ? '#DCFCE7' : '#FEE2E2' }]}><Text style={[styles.badgeText, { color: isGhost ? '#64748B' : isFree ? '#15803D' : '#B91C1C' }]}>{isGhost ? 'NO DATA' : isFree ? `${eff.seats} FREE` : 'FULL'}</Text><Text style={{ fontSize: 9, fontWeight: '700', color: isGhost ? '#94A3B8' : isFree ? '#16A34A' : '#EF4444', marginTop: 2 }}>{isGhost ? 'No report' : isFree ? 'Seats left' : 'Try queue'}</Text></View></View>{leavingCount > 0 && <View style={{ marginTop: 10, backgroundColor: '#FEF3C7', padding: 10, borderRadius: 12, borderWidth: 1, borderColor: '#FDE68A', flexDirection: 'row', alignItems: 'center', gap: 6 }}><Text style={{ fontSize: 13 }}>🟡</Text><Text style={{ fontSize: 11, fontWeight: '800', color: '#92400E', flex: 1 }}>{leavingCount} leaving soon - Tap to Hold!</Text><Text style={{ fontSize: 11, fontWeight: '900', color: '#92400E' }}>Hold →</Text></View>}<View style={styles.occupancyBarBg}><View style={[styles.occupancyBarFill, { width: `${occ}%`, backgroundColor: occ > 85 ? '#EF4444' : occ > 60 ? '#F59E0B' : '#22C55E' }]} /></View><View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 10 }}><Text style={styles.metaText}>{occ}% full • 👀 {watchCounts[item.id] || 0} watching</Text><View style={{ backgroundColor: '#F1F5F9', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 12 }}><Text style={styles.walkText}>🚶 {walkT} min • {walkM}m away</Text></View></View>{q && <View style={styles.queueChip}><Text style={styles.queueText}>🎯 You #{q.pos} • ~{q.est} min • In Queue - Tap card to view</Text></View>}<View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 12 }}><TouchableOpacity onPress={() => setFavourite(item.id)}><Text style={{ fontSize: 12, fontWeight: '800', color: item.id === favLibId ? '#22C55E' : '#64748B' }}>{item.id === favLibId ? '⭐ My Library' : '☆ Set as My Library'}</Text></TouchableOpacity><Text style={{ fontSize: 12, fontWeight: '800', color: '#0F172A' }}>Open →</Text></View></TouchableOpacity>); }} />
@@ -274,38 +601,38 @@ export default function App() {
   );
 }
 const styles = StyleSheet.create({
-  containerTable: { flex: 1, backgroundColor: '#F6F7FB' },
-  header: { paddingTop: 56, paddingBottom: 20, paddingHorizontal: 18, borderBottomLeftRadius: 28, borderBottomRightRadius: 28 },
-  headerPill: { backgroundColor: 'rgba(255,255,255,0.16)', paddingHorizontal: 11, paddingVertical: 7, borderRadius: 20, borderWidth: 1, borderColor: 'rgba(255,255,255,0.22)' },
+  containerTable: { flex: 1, backgroundColor: '#F4F7F2' },
+  header: { paddingTop: 54, paddingBottom: 24, paddingHorizontal: 20, borderBottomLeftRadius: 30, borderBottomRightRadius: 30, shadowColor: '#103D2D', shadowOpacity: 0.18, shadowRadius: 16, elevation: 5 },
+  headerPill: { backgroundColor: 'rgba(255,255,255,0.14)', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 20, borderWidth: 1, borderColor: 'rgba(255,255,255,0.24)' },
   headerPillText: { color: 'white', fontSize: 11, fontWeight: '800' },
-  searchTable: { marginHorizontal: 16, marginTop: 16, backgroundColor: 'white', borderRadius: 18, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, height: 54, borderWidth: 1, borderColor: '#EDEFF5' },
-  modernCard: { backgroundColor: 'white', borderRadius: 22, padding: 16, marginBottom: 12, marginHorizontal: 16, borderWidth: 1, borderColor: '#F1F2F7' },
-  cardTitle: { fontSize: 16, fontWeight: '900', color: '#0F172A' },
-  badgeModern: { paddingHorizontal: 12, paddingVertical: 8, borderRadius: 20, minWidth: 74, alignItems: 'center' },
+  searchTable: { marginHorizontal: 18, marginTop: 18, backgroundColor: 'white', borderRadius: 17, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, height: 56, borderWidth: 1, borderColor: '#E5EBE4', shadowColor: '#173B28', shadowOpacity: 0.05, shadowRadius: 10, elevation: 2 },
+  modernCard: { backgroundColor: 'white', borderRadius: 22, padding: 18, marginBottom: 13, marginHorizontal: 18, borderWidth: 1, borderColor: '#E5EBE4', shadowColor: '#173B28', shadowOpacity: 0.06, shadowRadius: 12, elevation: 2 },
+  cardTitle: { fontSize: 16, fontWeight: '900', color: '#17241D' },
+  badgeModern: { paddingHorizontal: 12, paddingVertical: 9, borderRadius: 15, minWidth: 78, alignItems: 'center' },
   badgeText: { fontSize: 11, fontWeight: '900' },
-  occupancyBarBg: { height: 6, backgroundColor: '#EEF0F6', borderRadius: 6, marginTop: 14, overflow: 'hidden' },
-  occupancyBarFill: { height: 6, borderRadius: 6 },
-  metaText: { fontSize: 11, color: '#94A3B8', fontWeight: '700' },
-  walkText: { fontSize: 11, color: '#0F172A', fontWeight: '800' },
-  queueChip: { marginTop: 12, backgroundColor: '#FFFBEB', paddingHorizontal: 11, paddingVertical: 8, borderRadius: 12, alignSelf: 'flex-start', borderWidth: 1, borderColor: '#FDE68A' },
-  queueText: { fontSize: 11, fontWeight: '800', color: '#92400E' },
-  bottomSheet: { backgroundColor: 'white', borderTopLeftRadius: 30, borderTopRightRadius: 30, padding: 22, paddingBottom: 28, maxHeight: '92%' },
-  handle: { width: 44, height: 5, backgroundColor: '#E2E8F0', borderRadius: 3, alignSelf: 'center', marginBottom: 16 },
+  occupancyBarBg: { height: 7, backgroundColor: '#EAF0E8', borderRadius: 8, marginTop: 15, overflow: 'hidden' },
+  occupancyBarFill: { height: 7, borderRadius: 8 },
+  metaText: { fontSize: 11, color: '#728077', fontWeight: '700' },
+  walkText: { fontSize: 11, color: '#245B3E', fontWeight: '800' },
+  queueChip: { marginTop: 12, backgroundColor: '#FFF8E8', paddingHorizontal: 12, paddingVertical: 9, borderRadius: 12, alignSelf: 'flex-start', borderWidth: 1, borderColor: '#F4D995' },
+  queueText: { fontSize: 11, fontWeight: '800', color: '#805B12' },
+  bottomSheet: { backgroundColor: 'white', borderTopLeftRadius: 28, borderTopRightRadius: 28, padding: 22, paddingBottom: 28, maxHeight: '92%' },
+  handle: { width: 44, height: 5, backgroundColor: '#DDE5DC', borderRadius: 3, alignSelf: 'center', marginBottom: 16 },
   actionRow: { flexDirection: 'row', gap: 10, marginTop: 12 },
-  actionPill: { flex: 1, paddingVertical: 16, borderRadius: 16, alignItems: 'center' },
+  actionPill: { flex: 1, minHeight: 50, paddingVertical: 14, borderRadius: 15, alignItems: 'center', justifyContent: 'center' },
   actionText: { color: 'white', fontWeight: '900', fontSize: 13 },
-  reportBox: { marginTop: 16, backgroundColor: '#F8FAFC', padding: 18, borderRadius: 20, borderWidth: 1, borderColor: '#E2E8F0' },
-  closeBtn: { padding: 15, marginTop: 14, backgroundColor: '#F1F5F9', borderRadius: 16 },
-  bottomBar: { position: 'absolute', bottom: 16, left: 16, right: 16, backgroundColor: '#0F172A', padding: 14, borderRadius: 18 },
+  reportBox: { marginTop: 16, backgroundColor: '#F6F8F5', padding: 18, borderRadius: 18, borderWidth: 1, borderColor: '#E2E9E0' },
+  closeBtn: { padding: 15, marginTop: 14, backgroundColor: '#EDF2EA', borderRadius: 15 },
+  bottomBar: { position: 'absolute', bottom: 16, left: 16, right: 16, backgroundColor: '#104C36', padding: 15, borderRadius: 18, shadowColor: '#103D2D', shadowOpacity: 0.22, shadowRadius: 12, elevation: 5 },
   containerAuth: { flex: 1, paddingTop: 32, paddingHorizontal: 20 },
-  titleAuth: { fontSize: 38, fontWeight: '900', color: 'white', textAlign: 'center' },
-  subAuth: { color: '#CBD5E1', textAlign: 'center', marginTop: 8, fontWeight: '600', fontSize: 13, lineHeight: 19 },
-  authCard: { backgroundColor: 'white', borderRadius: 28, padding: 22, marginTop: 26 },
+  titleAuth: { fontSize: 40, fontWeight: '900', color: 'white', textAlign: 'center', letterSpacing: -0.8 },
+  subAuth: { color: '#D5E7DB', textAlign: 'center', marginTop: 8, fontWeight: '600', fontSize: 14, lineHeight: 21 },
+  authCard: { backgroundColor: 'white', borderRadius: 26, padding: 22, marginTop: 26, borderWidth: 1, borderColor: 'rgba(255,255,255,0.72)', shadowColor: '#09291C', shadowOpacity: 0.2, shadowRadius: 22, elevation: 8 },
   authPill: { backgroundColor: 'rgba(255,255,255,0.16)', paddingHorizontal: 13, paddingVertical: 8, borderRadius: 20, borderWidth: 1, borderColor: 'rgba(255,255,255,0.2)' },
-  inputModern: { backgroundColor: '#F8FAFC', padding: 16, borderRadius: 16, borderWidth: 1, borderColor: '#E2E8F0', fontSize: 14, marginTop: 10, color: '#0F172A', fontWeight: '600' },
-  primaryBtn: { backgroundColor: '#0F172A', padding: 16, borderRadius: 16, marginTop: 16 },
+  inputModern: { backgroundColor: '#F8FAF7', minHeight: 52, paddingHorizontal: 15, paddingVertical: 13, borderRadius: 14, borderWidth: 1, borderColor: '#DCE5DA', fontSize: 14, marginTop: 11, color: '#17241D', fontWeight: '600' },
+  primaryBtn: { backgroundColor: '#176B48', minHeight: 52, justifyContent: 'center', padding: 15, borderRadius: 15, marginTop: 16, shadowColor: '#176B48', shadowOpacity: 0.18, shadowRadius: 8, elevation: 3 },
   primaryBtnText: { color: 'white', textAlign: 'center', fontWeight: '900', fontSize: 14 },
-  secondaryBtn: { backgroundColor: '#F1F5F9', padding: 16, borderRadius: 16, marginTop: 10 },
-  secondaryBtnText: { color: '#0F172A', textAlign: 'center', fontWeight: '800', fontSize: 13 },
-  impactPop: { position: 'absolute', top: 120, alignSelf: 'center', left: 20, right: 20, backgroundColor: '#0F172A', padding: 16, borderRadius: 18, zIndex: 99 }
+  secondaryBtn: { backgroundColor: '#EDF4EA', minHeight: 50, justifyContent: 'center', padding: 15, borderRadius: 15, marginTop: 10 },
+  secondaryBtnText: { color: '#245B3E', textAlign: 'center', fontWeight: '800', fontSize: 13 },
+  impactPop: { position: 'absolute', top: 120, alignSelf: 'center', left: 20, right: 20, backgroundColor: '#104C36', padding: 16, borderRadius: 18, zIndex: 99, shadowColor: '#103D2D', shadowOpacity: 0.22, shadowRadius: 12, elevation: 6 }
 });

@@ -19,7 +19,6 @@
       "source": "functions"
     },
     {
-      "source": "studyspot",
       "codebase": "studyspot",
       "disallowLegacyRuntimeConfig": true,
       "ignore": [
@@ -28,7 +27,8 @@
         "firebase-debug.log",
         "firebase-debug.*.log",
         "*.local"
-      ]
+      ],
+      "source": "studyspot"
     }
   ],
   "emulators": {

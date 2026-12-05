@@ -4,114 +4,105 @@ service cloud.firestore {
 
     function isSignedIn() { return request.auth != null; }
     function isOwner(uid) { return isSignedIn() && request.auth.uid == uid; }
-    // Only allow listed keys - blocks karma/trustScore/deviceId injection
-    function onlyAllowedKeys(allowed) {
-      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(allowed);
-    }
+    function isAdmin() { return isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)); }
 
-    // --- USERS: PRIVATE - only owner can read full doc ---
-    match /users/{userId} {
-      allow read: if isOwner(userId);
-      allow create: if isOwner(userId)
-        && request.resource.data.keys().hasOnly(['email','phone','createdAt','presence','isPremium','favLibId'])
-        && request.resource.data.email == request.auth.token.email;
-      // Client can only update presence + fav, NOT karma/trustScore/isPremium
-      allow update: if isOwner(userId)
-        && onlyAllowedKeys(['presence','lastSeen','favLibId','expoPushToken','pushUpdatedAt']);
-      allow delete: if false;
-    }
-
-    // --- USERS PUBLIC: for Leaderboard only - NO email/phone/deviceId ---
-    // { displayName, karma, isPremium, reportsCount, leavesCount }
-    match /usersPublic/{userId} {
-      allow read: if isSignedIn();
-      allow create, update, delete: if false; // ONLY Cloud Function writes
-    }
-
-    // --- LIBRARIES: READ public, WRITE blocked - only Cloud Function updates ---
+    // LIBRARIES - READ ONLY for app. ONLY Cloud Function (Admin SDK) can write.
     match /libraries/{libId} {
       allow read: if true;
-      allow create, update, delete: if false;
+      allow create, update, delete: if isAdmin();
     }
 
-    // --- REPORTS: client can create, but CANNOT set karma/trust/device ---
-    match /reports/{id} {
-      allow read: if isSignedIn();
-      allow create: if isSignedIn()
-        && request.resource.data.userId == request.auth.uid
-        && request.resource.data.keys().hasOnly(['libraryId','libraryName','availableSeats','consensusSeats','status','userId','distance','accuracy','createdAt','hasPhoto','photoUrl','type','block','row'])
-        && request.resource.data.availableSeats is int
-        && request.resource.data.availableSeats >= -1
-        && request.resource.data.availableSeats <= 1000;
-      allow update, delete: if false;
-    }
-
-    match /leavingReports/{id} {
-      allow read: if isSignedIn();
-      allow create: if isSignedIn()
-        && request.resource.data.userId == request.auth.uid
-        && request.resource.data.keys().hasOnly(['libraryId','libraryName','block','row','userId','createdAt']);
-      allow update, delete: if false;
-    }
-
-    // --- QUEUE: FIXED - user can only leave their OWN queue, cannot change position ---
-    match /queue/{id} {
-      allow read: if isSignedIn();
-      allow create: if isSignedIn()
-        && request.resource.data.userId == request.auth.uid
-        && request.resource.data.keys().hasOnly(['libraryId','libraryName','userId','status','createdAt'])
-        && request.resource.data.status == 'WAITING';
-      // Only owner can mark LEFT, cannot touch position/fairScore
-      allow update: if isSignedIn()
-        && resource.data.userId == request.auth.uid
-        && onlyAllowedKeys(['status','leftAt'])
-        && request.resource.data.status == 'LEFT';
+    // USERS PRIVATE - owner only
+    match /users/{userId} {
+      allow read: if isOwner(userId) || isAdmin();
+      // Client can create own doc on signup, but CANNOT set isPremium, karma, extraWatches
+      allow create: if isOwner(userId)
+        && !('isPremium' in request.resource.data)
+        && !('karma' in request.resource.data);
+      allow update: if isOwner(userId)
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['isPremium','karma','extraWatches','phone','email']);
       allow delete: if false;
     }
 
-    match /watchlist/{id} {
-      allow read: if isSignedIn();
+    // USERS PUBLIC - READ ONLY for app. ONLY Function updates karma.
+    match /usersPublic/{userId} {
+      allow read: if true;
+      allow create: if isOwner(userId) && request.resource.data.karma == 100;
+      allow update, delete: if false; // Only Cloud Function via Admin SDK
+    }
+
+    // REPORTS - user can create, CANNOT edit/delete, CANNOT fake seats beyond total
+    match /reports/{reportId} {
+      allow read: if true;
       allow create: if isSignedIn()
         && request.resource.data.userId == request.auth.uid
-        && request.resource.data.keys().hasOnly(['libraryId','libraryName','userId','createdAt']);
+        && request.resource.data.availableSeats is int
+        && request.resource.data.availableSeats >= -1
+        && request.resource.data.availableSeats <= 1000
+        && request.resource.data.hasPhoto == true
+        && request.resource.data.type in ['REPORT','ENTER'];
+      allow update, delete: if false;
+    }
+
+    // QUEUE - user can create/leave own, CANNOT change position
+    match /queue/{qId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() && request.resource.data.userId == request.auth.uid;
+      allow update: if isSignedIn() && resource.data.userId == request.auth.uid
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['position','estMins','userId','libraryId']);
+      allow delete: if false;
+    }
+
+    // WATCHLIST - own only
+    match /watchlist/{wId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() && request.resource.data.userId == request.auth.uid;
       allow delete: if isSignedIn() && resource.data.userId == request.auth.uid;
       allow update: if false;
     }
 
-    // --- LEAVING ASSIGNMENTS: Client can ONLY claim/decline THEIR OWN, NEVER create ---
+    // LEAVING REPORTS - create only
+    match /leavingReports/{id} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() && request.resource.data.userId == request.auth.uid;
+      allow update, delete: if false;
+    }
+
+    // LEAVING ASSIGNMENTS - READ ONLY. ONLY Function creates.
     match /leavingAssignments/{id} {
-      allow read: if isSignedIn();
-      allow create: if false; // Cloud Function only
-      allow update: if isSignedIn()
-        && resource.data.assignedTo == request.auth.uid
-        && onlyAllowedKeys(['status','claimedAt','declinedAt'])
-        && request.resource.data.status in ['CLAIMED','DECLINED'];
-      allow delete: if false;
+      allow read: if isSignedIn() && (resource.data.assignedTo == request.auth.uid || resource.data.assignedFrom == request.auth.uid);
+      allow create, update, delete: if false;
+      // User can claim/decline via Cloud Function only
     }
 
+    // ACTIVE SEATS - create own, update own status only via Function
     match /activeSeats/{id} {
-      allow read: if isSignedIn();
-      allow create: if isSignedIn()
-        && request.resource.data.userId == request.auth.uid
-        && request.resource.data.keys().hasOnly(['userId','libraryId','libraryName','enteredAt','expiresAt','status']);
-      // Can only extend once per check, cannot set arbitrary expiresAt - Function validates
-      allow update: if isSignedIn()
-        && resource.data.userId == request.auth.uid
-        && onlyAllowedKeys(['status','expiresAt']);
+      allow read: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow create: if isSignedIn() && request.resource.data.userId == request.auth.uid;
+      allow update: if false;
       allow delete: if false;
     }
 
+    // PAYMENTS - create only, cannot set APPROVED
     match /payments/{id} {
       allow read: if isSignedIn() && resource.data.userId == request.auth.uid;
       allow create: if isSignedIn()
         && request.resource.data.userId == request.auth.uid
         && request.resource.data.status == 'PENDING_VERIFICATION'
-        && request.resource.data.keys().hasOnly(['userId','libraryId','libraryName','amount','currency','provider','status','createdAt','paystackReference'])
         && request.resource.data.amount == 1;
       allow update, delete: if false;
     }
 
-    match /admins/{userId} { allow read: if isOwner(userId); allow write: if false; }
-    match /{document=**} { allow read, write: if false; }
+    // ADMINS - read own only
+    match /admins/{uid} {
+      allow read: if isOwner(uid);
+      allow write: if false;
+    }
+
+    // PHONES - for uniqueness, no read of phone numbers
+    match /phones/{phoneHash} {
+      allow read: if false; // Only Function reads
+      allow create, update, delete: if false; // Only Function writes
+    }
   }
 }

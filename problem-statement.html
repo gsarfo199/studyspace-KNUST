@@ -1,0 +1,786 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#f6f7f3" />
+  <meta name="description" content="StudySpot KNUST helps students find available study spaces and join library queues." />
+  <title>StudySpot KNUST — Find your next study spot</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #17241d;
+      --muted: #64736a;
+      --green: #176b48;
+      --green-dark: #104c36;
+      --lime: #c9ef9a;
+      --paper: #f6f7f3;
+      --white: #fff;
+      --line: #e4e9e2;
+      --shadow: 0 22px 65px rgba(27, 55, 39, 0.10);
+    }
+
+    * { box-sizing: border-box; }
+
+    html {
+      scroll-behavior: smooth;
+      scroll-padding-top: 92px;
+    }
+
+    body {
+      margin: 0;
+      background:
+        radial-gradient(ellipse at 92% 10%, rgba(201, 239, 154, 0.23), transparent 28rem),
+        var(--paper);
+      color: var(--ink);
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    a { color: inherit; }
+
+    a:focus-visible,
+    summary:focus-visible {
+      outline: 3px solid #e6a739;
+      outline-offset: 4px;
+    }
+
+    .skip-link {
+      position: absolute;
+      top: -60px;
+      left: 16px;
+      z-index: 10;
+      padding: 10px 14px;
+      border-radius: 10px;
+      background: var(--white);
+      color: var(--ink);
+    }
+
+    .skip-link:focus { top: 12px; }
+
+    .site-shell {
+      width: min(1120px, calc(100% - 48px));
+      margin: 0 auto;
+    }
+
+    .site-header {
+      position: sticky;
+      top: 0;
+      z-index: 5;
+      border-bottom: 1px solid rgba(228, 233, 226, 0.8);
+      background: rgba(246, 247, 243, 0.92);
+      backdrop-filter: blur(14px);
+    }
+
+    .topbar {
+      min-height: 76px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 20px;
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 11px;
+      color: var(--ink);
+      font-size: 15px;
+      font-weight: 850;
+      text-decoration: none;
+      letter-spacing: -0.02em;
+    }
+
+    .brand-mark {
+      width: 40px;
+      height: 40px;
+      display: grid;
+      place-items: center;
+      border-radius: 13px;
+      background: var(--green);
+      color: var(--white);
+      font-size: 20px;
+      box-shadow: 0 7px 16px rgba(23, 107, 72, 0.2);
+    }
+
+    .desktop-nav {
+      display: flex;
+      align-items: center;
+      gap: 30px;
+    }
+
+    .desktop-nav a,
+    .mobile-nav a {
+      color: var(--muted);
+      font-size: 13px;
+      font-weight: 700;
+      text-decoration: none;
+      transition: color 160ms ease;
+    }
+
+    .desktop-nav a:hover,
+    .mobile-nav a:hover { color: var(--green); }
+
+    .header-cta,
+    .button-primary,
+    .button-secondary {
+      min-height: 46px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 9px;
+      padding: 0 18px;
+      border: 0;
+      border-radius: 999px;
+      font: inherit;
+      font-size: 13px;
+      font-weight: 800;
+      text-decoration: none;
+      transition: transform 160ms ease, box-shadow 160ms ease, background 160ms ease;
+    }
+
+    .header-cta,
+    .button-primary {
+      background: var(--green);
+      color: var(--white);
+    }
+
+    .header-cta:hover,
+    .button-primary:hover {
+      transform: translateY(-2px);
+      background: var(--green-dark);
+      box-shadow: 0 9px 22px rgba(23, 107, 72, 0.20);
+    }
+
+    .button-secondary {
+      border: 1px solid rgba(255, 255, 255, 0.35);
+      background: rgba(255, 255, 255, 0.08);
+      color: var(--white);
+    }
+
+    .button-secondary:hover { background: rgba(255, 255, 255, 0.16); }
+
+    .mobile-menu { display: none; }
+
+    .hero {
+      position: relative;
+      display: grid;
+      grid-template-columns: minmax(0, 1.05fr) minmax(340px, 0.95fr);
+      align-items: center;
+      gap: 48px;
+      min-height: 510px;
+      margin-top: 30px;
+      padding: clamp(32px, 6vw, 72px);
+      overflow: hidden;
+      border-radius: 32px;
+      background:
+        radial-gradient(circle at 90% 15%, rgba(201, 239, 154, 0.20), transparent 20rem),
+        linear-gradient(135deg, #123f30, #176b48 62%, #1b8057);
+      color: var(--white);
+      box-shadow: 0 28px 75px rgba(16, 76, 54, 0.19);
+    }
+
+    .hero::before {
+      content: "";
+      position: absolute;
+      right: -190px;
+      bottom: -280px;
+      width: 510px;
+      height: 510px;
+      border: 1px solid rgba(255, 255, 255, 0.13);
+      border-radius: 50%;
+      box-shadow: 0 0 0 42px rgba(255, 255, 255, 0.025), 0 0 0 90px rgba(255, 255, 255, 0.025);
+      pointer-events: none;
+    }
+
+    .hero-copy,
+    .availability-card { position: relative; z-index: 1; }
+
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      margin: 0 0 22px;
+      color: #d7f0c4;
+      font-size: 11px;
+      font-weight: 850;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+    }
+
+    .eyebrow-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--lime);
+      box-shadow: 0 0 0 5px rgba(201, 239, 154, 0.12);
+    }
+
+    h1 {
+      max-width: 610px;
+      margin: 0;
+      font-size: clamp(42px, 6.5vw, 72px);
+      line-height: 0.99;
+      letter-spacing: -0.065em;
+    }
+
+    .hero-description {
+      max-width: 500px;
+      margin: 24px 0 0;
+      color: #d5e7db;
+      font-size: clamp(16px, 2vw, 19px);
+      line-height: 1.65;
+    }
+
+    .hero-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 11px;
+      margin-top: 30px;
+    }
+
+    .trust-note {
+      margin: 20px 0 0;
+      color: #c2d7ca;
+      font-size: 12px;
+    }
+
+    .availability-card {
+      padding: 23px;
+      border: 1px solid rgba(255, 255, 255, 0.52);
+      border-radius: 23px;
+      background: rgba(255, 255, 255, 0.96);
+      color: var(--ink);
+      box-shadow: 0 26px 65px rgba(9, 41, 28, 0.24);
+      transform: rotate(1.2deg);
+    }
+
+    .preview-header,
+    .library-row,
+    .preview-title,
+    .availability-status {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .preview-caption {
+      margin: 0 0 5px;
+      color: var(--muted);
+      font-size: 10px;
+      font-weight: 800;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+    }
+
+    .preview-title {
+      justify-content: flex-start;
+      margin: 0;
+      font-size: 18px;
+      font-weight: 850;
+      letter-spacing: -0.03em;
+    }
+
+    .preview-status {
+      padding: 7px 10px;
+      border-radius: 999px;
+      background: #eaf6e7;
+      color: #287044;
+      font-size: 10px;
+      font-weight: 800;
+      white-space: nowrap;
+    }
+
+    .preview-list {
+      display: grid;
+      gap: 5px;
+      margin-top: 20px;
+    }
+
+    .library-row {
+      justify-content: flex-start;
+      padding: 13px 10px;
+      border-radius: 13px;
+    }
+
+    .library-row + .library-row { border-top: 1px solid #edf0ec; }
+
+    .library-icon {
+      width: 36px;
+      height: 36px;
+      flex: 0 0 auto;
+      display: grid;
+      place-items: center;
+      border-radius: 11px;
+      background: #eef5eb;
+      font-size: 17px;
+    }
+
+    .library-name {
+      flex: 1;
+      font-size: 12px;
+      font-weight: 800;
+    }
+
+    .seat-count {
+      color: var(--green);
+      font-size: 12px;
+      font-weight: 850;
+      white-space: nowrap;
+    }
+
+    .seat-count.full { color: #c45446; }
+
+    .preview-footnote {
+      margin: 13px 0 0;
+      color: #7a867d;
+      font-size: 10px;
+      line-height: 1.5;
+      text-align: center;
+    }
+
+    .section {
+      padding: 100px 0 0;
+    }
+
+    .section-heading {
+      max-width: 660px;
+      margin-bottom: 32px;
+    }
+
+    .section-kicker {
+      margin: 0 0 12px;
+      color: var(--green);
+      font-size: 11px;
+      font-weight: 850;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+    }
+
+    h2 {
+      margin: 0;
+      font-size: clamp(30px, 4vw, 44px);
+      line-height: 1.1;
+      letter-spacing: -0.05em;
+    }
+
+    .section-intro {
+      margin: 15px 0 0;
+      color: var(--muted);
+      font-size: 16px;
+      line-height: 1.75;
+    }
+
+    .problem-layout {
+      display: grid;
+      grid-template-columns: minmax(0, 1.05fr) minmax(300px, 0.95fr);
+      gap: 54px;
+      align-items: start;
+    }
+
+    .problem-copy {
+      margin: 0;
+      color: #49584e;
+      font-size: 17px;
+      line-height: 1.85;
+    }
+
+    .problem-copy + .problem-copy { margin-top: 16px; }
+
+    .friction-list {
+      display: grid;
+      gap: 12px;
+      margin: 0;
+      padding: 0;
+      list-style: none;
+    }
+
+    .friction-list li {
+      display: flex;
+      align-items: flex-start;
+      gap: 14px;
+      padding: 18px;
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      background: var(--white);
+      color: #435248;
+      font-size: 14px;
+      line-height: 1.55;
+      box-shadow: 0 5px 18px rgba(27, 55, 39, 0.035);
+    }
+
+    .friction-icon {
+      width: 34px;
+      height: 34px;
+      flex: 0 0 auto;
+      display: grid;
+      place-items: center;
+      border-radius: 11px;
+      background: #f0f4e9;
+      font-size: 16px;
+    }
+
+    .solution-section {
+      margin-top: 100px;
+      padding: 74px 0 82px;
+      background: #edf2e9;
+    }
+
+    .solution-section .section { padding-top: 0; }
+
+    .feature-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 15px;
+      margin-top: 34px;
+    }
+
+    .feature-card {
+      min-height: 195px;
+      padding: 23px;
+      border: 1px solid rgba(220, 228, 216, 0.95);
+      border-radius: 18px;
+      background: rgba(255, 255, 255, 0.82);
+      transition: transform 170ms ease, box-shadow 170ms ease;
+    }
+
+    .feature-card:hover {
+      transform: translateY(-4px);
+      box-shadow: 0 15px 35px rgba(27, 55, 39, 0.09);
+    }
+
+    .feature-icon {
+      width: 42px;
+      height: 42px;
+      display: grid;
+      place-items: center;
+      border-radius: 13px;
+      background: #e5f1dd;
+      font-size: 19px;
+    }
+
+    .feature-card h3 {
+      margin: 18px 0 8px;
+      font-size: 16px;
+      letter-spacing: -0.02em;
+    }
+
+    .feature-card p {
+      margin: 0;
+      color: var(--muted);
+      font-size: 13px;
+      line-height: 1.65;
+    }
+
+    .goal-panel {
+      display: grid;
+      grid-template-columns: auto 1fr;
+      align-items: start;
+      gap: 20px;
+      margin-top: 24px;
+      padding: 28px;
+      border-radius: 20px;
+      background: var(--green-dark);
+      color: var(--white);
+    }
+
+    .goal-mark {
+      width: 44px;
+      height: 44px;
+      display: grid;
+      place-items: center;
+      border-radius: 14px;
+      background: rgba(201, 239, 154, 0.16);
+      color: var(--lime);
+      font-size: 20px;
+    }
+
+    .goal-panel h3 {
+      margin: 2px 0 8px;
+      font-size: 18px;
+    }
+
+    .goal-panel p {
+      max-width: 790px;
+      margin: 0;
+      color: #d7e6dc;
+      font-size: 14px;
+      line-height: 1.75;
+    }
+
+    .site-footer {
+      padding: 30px 0 38px;
+      color: var(--muted);
+      font-size: 12px;
+    }
+
+    .footer-inner {
+      display: flex;
+      justify-content: space-between;
+      gap: 16px;
+      padding-top: 20px;
+      border-top: 1px solid var(--line);
+    }
+
+    .footer-inner p { margin: 0; }
+
+    @media (max-width: 860px) {
+      .hero {
+        grid-template-columns: 1fr;
+        gap: 38px;
+        padding: 48px;
+      }
+
+      .availability-card {
+        width: min(100%, 520px);
+        justify-self: center;
+        transform: none;
+      }
+
+      .problem-layout { gap: 30px; }
+      .feature-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+
+    @media (max-width: 680px) {
+      html { scroll-padding-top: 76px; }
+      .site-shell { width: min(100% - 32px, 1120px); }
+      .topbar { min-height: 68px; }
+      .desktop-nav,
+      .header-cta { display: none; }
+      .mobile-menu { position: relative; display: block; }
+
+      .mobile-menu summary {
+        padding: 10px 14px;
+        border: 1px solid var(--line);
+        border-radius: 999px;
+        background: var(--white);
+        color: var(--ink);
+        cursor: pointer;
+        font-size: 13px;
+        font-weight: 800;
+        list-style: none;
+      }
+
+      .mobile-menu summary::-webkit-details-marker { display: none; }
+
+      .mobile-nav {
+        position: absolute;
+        top: calc(100% + 10px);
+        right: 0;
+        width: 210px;
+        display: grid;
+        gap: 4px;
+        padding: 9px;
+        border: 1px solid var(--line);
+        border-radius: 16px;
+        background: var(--white);
+        box-shadow: var(--shadow);
+      }
+
+      .mobile-nav a {
+        padding: 12px;
+        border-radius: 9px;
+      }
+
+      .mobile-nav a:hover { background: #f2f6ef; }
+
+      .hero {
+        min-height: 0;
+        gap: 30px;
+        margin-top: 16px;
+        padding: 34px 23px 25px;
+        border-radius: 24px;
+      }
+
+      h1 { font-size: clamp(42px, 12vw, 60px); }
+      .hero-description { margin-top: 18px; font-size: 16px; }
+      .hero-actions { margin-top: 23px; }
+      .hero-actions a { flex: 1 1 150px; }
+      .availability-card { padding: 18px; border-radius: 18px; }
+      .section { padding-top: 70px; }
+      .section-heading { margin-bottom: 24px; }
+      .section-intro { font-size: 15px; }
+      .problem-layout { grid-template-columns: 1fr; gap: 25px; }
+      .problem-copy { font-size: 15px; }
+      .solution-section { margin-top: 72px; padding: 58px 0; }
+      .feature-grid { grid-template-columns: 1fr; gap: 11px; margin-top: 25px; }
+      .feature-card { min-height: 0; padding: 19px; }
+      .goal-panel { grid-template-columns: 1fr; gap: 13px; padding: 22px; }
+      .footer-inner { flex-direction: column; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *,
+      *::before,
+      *::after {
+        scroll-behavior: auto !important;
+        transition-duration: 0.01ms !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to content</a>
+
+  <header class="site-header">
+    <div class="site-shell topbar">
+      <a class="brand" href="#top" aria-label="StudySpot KNUST home">
+        <span class="brand-mark" aria-hidden="true">⌂</span>
+        <span>StudySpot <span style="color: var(--green);">KNUST</span></span>
+      </a>
+      <nav class="desktop-nav" aria-label="Main navigation">
+        <a href="#challenge">The challenge</a>
+        <a href="#solution">How it helps</a>
+        <a href="#features">Features</a>
+      </nav>
+      <a class="header-cta" href="#solution">Explore the solution <span aria-hidden="true">↗</span></a>
+      <details class="mobile-menu">
+        <summary aria-label="Open navigation menu">Menu</summary>
+        <nav class="mobile-nav" aria-label="Mobile navigation">
+          <a href="#challenge">The challenge</a>
+          <a href="#solution">How it helps</a>
+          <a href="#features">Features</a>
+        </nav>
+      </details>
+    </div>
+  </header>
+
+  <main id="main-content">
+    <div class="site-shell">
+      <section class="hero" id="top" aria-labelledby="hero-title">
+        <div class="hero-copy">
+          <p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span> Made for KNUST students</p>
+          <h1 id="hero-title">Find your next study spot.</h1>
+          <p class="hero-description">
+            Stop searching from library to library. StudySpot helps you see where seats are available,
+            before you make the walk.
+          </p>
+          <div class="hero-actions">
+            <a class="button-primary" href="#solution">See how it works <span aria-hidden="true">→</span></a>
+            <a class="button-secondary" href="#challenge">Why StudySpot?</a>
+          </div>
+          <p class="trust-note">Built around KNUST libraries, student reports and fair queues.</p>
+        </div>
+
+        <aside class="availability-card" aria-label="Illustrative preview of library seat availability">
+          <div class="preview-header">
+            <div>
+              <p class="preview-caption">Study spaces</p>
+              <p class="preview-title">Find a free seat</p>
+            </div>
+            <span class="preview-status">● Sample preview</span>
+          </div>
+          <div class="preview-list">
+            <div class="library-row">
+              <span class="library-icon" aria-hidden="true">🏛️</span>
+              <span class="library-name">Prempeh II Library</span>
+              <span class="seat-count">82 free</span>
+            </div>
+            <div class="library-row">
+              <span class="library-icon" aria-hidden="true">⚙️</span>
+              <span class="library-name">Engineering Library</span>
+              <span class="seat-count">24 free</span>
+            </div>
+            <div class="library-row">
+              <span class="library-icon" aria-hidden="true">🔬</span>
+              <span class="library-name">Science Library</span>
+              <span class="seat-count full">Full</span>
+            </div>
+          </div>
+          <p class="preview-footnote">Illustrative sample only — availability in this preview is not live.</p>
+        </aside>
+      </section>
+
+      <section class="section" id="challenge" aria-labelledby="challenge-title">
+        <div class="problem-layout">
+          <div>
+            <p class="section-kicker">The problem</p>
+            <div class="section-heading">
+              <h2 id="challenge-title">Finding a seat shouldn’t take longer than finding your focus.</h2>
+            </div>
+            <p class="problem-copy">
+              During busy academic periods, KNUST students can struggle to find an open place to study.
+              Seat information is often missing or outdated, so students may cross campus only to discover
+              that a library is already full.
+            </p>
+            <p class="problem-copy">
+              Without a shared view of availability or a simple way to wait for a seat, popular libraries
+              become harder to navigate and valuable study time is lost.
+            </p>
+          </div>
+          <ul class="friction-list" aria-label="What students experience">
+            <li><span class="friction-icon" aria-hidden="true">🚶</span><span><strong>Unnecessary trips</strong><br />Students travel between libraries without knowing where space is available.</span></li>
+            <li><span class="friction-icon" aria-hidden="true">⏱️</span><span><strong>Time lost searching</strong><br />Time spent looking for a seat takes away from study and preparation.</span></li>
+            <li><span class="friction-icon" aria-hidden="true">👥</span><span><strong>Unclear waiting</strong><br />When a library is full, students have no shared, transparent queue to rely on.</span></li>
+          </ul>
+        </div>
+      </section>
+    </div>
+
+    <section class="solution-section" id="solution" aria-labelledby="solution-title">
+      <div class="site-shell section">
+        <p class="section-kicker">The solution</p>
+        <div class="section-heading">
+          <h2 id="solution-title">A clearer way to find space and plan your study time.</h2>
+          <p class="section-intro">
+            StudySpot brings library seat updates and queue tools into one student-friendly experience,
+            helping students make informed choices across campus.
+          </p>
+        </div>
+
+        <div class="feature-grid" id="features">
+          <article class="feature-card">
+            <span class="feature-icon" aria-hidden="true">🪑</span>
+            <h3>See seat availability</h3>
+            <p>Check reported free-seat counts across KNUST libraries before deciding where to go.</p>
+          </article>
+          <article class="feature-card">
+            <span class="feature-icon" aria-hidden="true">📸</span>
+            <h3>Share an update</h3>
+            <p>Students inside a library can contribute occupancy reports to keep information useful.</p>
+          </article>
+          <article class="feature-card">
+            <span class="feature-icon" aria-hidden="true">🔔</span>
+            <h3>Join a queue</h3>
+            <p>Wait for a seat through a digital queue and get notified when your turn is approaching.</p>
+          </article>
+          <article class="feature-card">
+            <span class="feature-icon" aria-hidden="true">🧭</span>
+            <h3>Compare nearby options</h3>
+            <p>Explore study spaces around campus and choose an option that works for you.</p>
+          </article>
+          <article class="feature-card">
+            <span class="feature-icon" aria-hidden="true">✅</span>
+            <h3>Designed for KNUST</h3>
+            <p>Student verification helps keep the community focused on KNUST study spaces.</p>
+          </article>
+          <article class="feature-card">
+            <span class="feature-icon" aria-hidden="true">🤝</span>
+            <h3>Make updates count</h3>
+            <p>Participation helps build a more informed, considerate study-space community.</p>
+          </article>
+        </div>
+
+        <div class="goal-panel">
+          <span class="goal-mark" aria-hidden="true">✦</span>
+          <div>
+            <h3>The goal</h3>
+            <p>
+              Give KNUST students a more reliable way to discover available library seats, reduce
+              unnecessary trips, and make waiting for a study space more organized and predictable.
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="site-shell footer-inner">
+      <p><strong>StudySpot KNUST</strong> · Find space to focus.</p>
+      <p>Student project concept · Sample availability shown for demonstration.</p>
+    </div>
+  </footer>
+</body>
+</html>
